@@ -17,3 +17,11 @@ cargo package
 
 Contributions use MIT OR Apache-2.0. Use `git commit -s` to certify the
 [Developer Certificate of Origin](https://developercertificate.org/).
+
+## Timing a search
+
+Run `cargo run --release --example typing` to compare rescanning and indexed
+ranking over six keystrokes. To try your own paths, run
+`git ls-files | cargo run --release --example typing -- --stdin`.
+The example checks every result and separates initial preparation from the
+median time to rank the full sequence.
