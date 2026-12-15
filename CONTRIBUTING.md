@@ -10,6 +10,7 @@ Run these checks before submitting a patch.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo test --release --test properties
 cargo check --target wasm32-unknown-unknown
 cargo package
 ```

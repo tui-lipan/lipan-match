@@ -1,0 +1,200 @@
+//! Differential checks with reproducible input. Run the full corpus with
+//! `cargo test --release --test properties`. Debug builds use a smaller sample.
+
+use lipan_match::{
+    CaseMatching as C, MatchMode as M, Matcher, Normalization as N, PreparedText, SearchIndex,
+    contiguous,
+};
+// Deterministic xorshift64. Keep the tests independent of external crates.
+struct Rand(u64);
+impl Rand {
+    fn int(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 as usize) % n
+    }
+    fn text(&mut self, n: usize, alphabet: &[char]) -> String {
+        (0..n).map(|_| alphabet[self.int(alphabet.len())]).collect()
+    }
+}
+
+fn validate(
+    x: &str,
+    q: &str,
+    mut m: Matcher,
+    f: &PreparedText,
+    hits: &mut Vec<u32>,
+    hits2: &mut Vec<u32>,
+) {
+    let s = m.indices(x, hits);
+    let p = m.indices_prepared(f, hits2);
+    assert_eq!((s, &*hits), (p, &*hits2), "q:{q:?} in {x:?}");
+    let s = s.map(|s| (s, contiguous(x, hits)));
+    assert_eq!(s, m.score(x, hits2), "q:{q:?} in {x:?}");
+    assert_eq!(s, m.score_prepared(f, hits2), "q:{q:?} in {x:?}");
+    assert!(
+        hits.windows(2).all(|p| p[0] < p[1])
+            && hits
+                .last()
+                .is_none_or(|&i| (i as usize) < x.chars().count())
+    );
+}
+
+fn generate(n: usize) -> Vec<String> {
+    (0..1 << n)
+        .map(|x| {
+            (0..n)
+                .map(|i| if x & (1 << i) == 0 { 'a' } else { 'b' })
+                .collect()
+        })
+        .collect()
+}
+
+// Enumerate edits on short ASCII queries and check each variant using
+// ordinary string operations, independent of the matcher implementation.
+fn expected(query: &str, x: &str) -> bool {
+    let mut chars = x.chars();
+    if query.chars().all(|q| chars.any(|c| q == c)) {
+        return true;
+    }
+    if !(4..=64).contains(&query.len()) {
+        return false;
+    }
+    for i in 0..query.len() {
+        let mut shorter = query.to_owned();
+        shorter.remove(i);
+        if x.contains(&shorter) {
+            return true;
+        }
+        let mut s = query.as_bytes().to_owned();
+        if i + 1 < s.len() {
+            s.swap(i, i + 1);
+            if x.contains(std::str::from_utf8(&s).unwrap()) {
+                return true;
+            }
+        }
+    }
+    x.as_bytes().windows(query.len()).any(|w| {
+        w.iter()
+            .zip(query.as_bytes())
+            .filter(|(a, b)| a != b)
+            .count()
+            == 1
+    })
+}
+
+#[test]
+fn prepared_and_raw_fields_have_identical_scores_and_highlights() {
+    let mut r = Rand(12345);
+    let mut hits = vec![];
+    let mut hits2 = vec![];
+    let cases = if cfg!(debug_assertions) { 200 } else { 15_000 };
+    for alpha in [
+        "abcdeABCDE @`^!'$\\./",
+        "123_ßẞςσΣİıżółćΑθήναΐẇĉäÄ院ßæœÆﬃ❤️😺\u{301}\u{307}\u{303}abcÉé e~\u{301}",
+        "aabbaabbccAABC._",
+    ] {
+        let alpha: Vec<char> = alpha.chars().collect();
+        for t in 0..cases {
+            let len = match t % 200 {
+                0 => 1100,
+                1 => 1024,
+                2 => 65,
+                3 => 64,
+                _ => r.int(64),
+            };
+            let x = r.text(len, &alpha);
+            let f = PreparedText::new(x.as_str());
+            for l in 0..8 {
+                let q = if l % 2 == 0 {
+                    let start = r.int(len + 1);
+                    x.chars()
+                        .skip(start)
+                        .take(r.int(17))
+                        .collect::<String>()
+                        .to_lowercase()
+                } else {
+                    let len = r.int(10);
+                    r.text(len, &alpha)
+                };
+                let norm = [N::Smart, N::Never][r.int(2)];
+                let case = [C::Ignore, C::Respect, C::Smart][r.int(3)];
+                let mode = [M::Fuzzy, M::Substring, M::Exact][r.int(3)];
+                for m in [
+                    Matcher::fuzzy(&q),
+                    Matcher::explorer(&q),
+                    Matcher::new(&q, mode, case, norm),
+                    Matcher::new(&q, M::Fuzzy, case, norm).typo_tolerance(true),
+                ] {
+                    validate(&x, &q, m, &f, &mut hits, &mut hits2);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn typo_matching_agrees_with_enumerating_single_edits() {
+    let mut hits = vec![];
+    let max_field = if cfg!(debug_assertions) { 6 } else { 10 };
+    let fields = (0..=max_field).flat_map(generate).collect::<Vec<_>>();
+    for query in (1..=7).flat_map(generate) {
+        let mut m = Matcher::fuzzy(&query).typo_tolerance(true);
+        for x in &fields {
+            assert_eq!(
+                expected(&query, x),
+                m.indices(x, &mut hits).is_some(),
+                "q={query:?}, x={x:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incremental_ranking_agrees_with_rebuilding_from_raw_fields() {
+    let mut r = Rand(6789);
+    let mut hits = vec![];
+    let steps = if cfg!(debug_assertions) { 400 } else { 12_000 };
+    let alphabet: Vec<char> = "aabBC éß́ŐŒΣςİ!^$/'\\.".chars().collect();
+    let mut fields = Vec::new();
+    for _ in 0..300 {
+        let len = r.int(18);
+        fields.push(r.text(len, &alphabet))
+    }
+    let mut index = SearchIndex::new(fields.iter().map(String::as_str));
+    let mut query = String::new();
+    for n in 0..steps {
+        match r.int(7) {
+            0 => query.clear(),
+            1 => {
+                query.pop();
+            }
+            _ => query.push(alphabet[r.int(alphabet.len())]),
+        }
+        let m = || match n / 75 % 5 {
+            0 => Matcher::explorer(&query),
+            1 => Matcher::fuzzy(&query),
+            2 => Matcher::new(&query, M::Substring, C::Ignore, N::Smart),
+            3 => Matcher::new(&query, M::Exact, C::Respect, N::Never),
+            _ => Matcher::fuzzy(&query).typo_tolerance(true),
+        };
+        let mut reference = m();
+        let mut expected: Vec<_> = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                reference
+                    .indices(f, &mut hits)
+                    .map(|s| (std::cmp::Reverse(s), i))
+            })
+            .collect();
+        expected.sort_unstable();
+        let actual: Vec<_> = index
+            .search(m())
+            .iter()
+            .map(|m| (std::cmp::Reverse(m.score), m.index))
+            .collect();
+        assert_eq!(expected, actual, "q={query:?}");
+    }
+}
