@@ -7,18 +7,20 @@
 <p align="center">
   <a href="https://crates.io/crates/lipan-match">crates.io</a>
   ·
-  <a href="https://docs.rs/lipan-match">API reference</a>
+  <a href="https://docs.rs/lipan-match/latest/lipan_match/">API reference</a>
   ·
-  <a href="#performance">Performance</a>
+  <a href="https://github.com/tui-lipan/lipan-match/blob/main/README.md#performance">Performance</a>
   ·
   <a href="https://github.com/tui-lipan/lipan-match/actions/workflows/ci.yml">CI</a>
   ·
-  <a href="#license">MIT or Apache-2.0</a>
+  <a href="https://github.com/tui-lipan/lipan-match/blob/main/README.md#license">MIT or Apache-2.0</a>
 </p>
 
-Type `opf` and find <strong>Op</strong>en <strong>f</strong>ile. Type `cafe` and find **Café**.
-lipan-match ranks short labels and tells you which characters to highlight.
+Type `opf` to find **Open file** or `cafe` to find **Café**. lipan-match ranks
+short labels and tells you which characters to highlight.
 It runs on native targets and WebAssembly, uses safe Rust and has no dependencies.
+
+![The query opf ranks Open file above Open folder. Both match at character positions 0, 1 and 5.](https://raw.githubusercontent.com/tui-lipan/lipan-match/ed19aa47be76bd4d660f71910d2d5e46b98ca38e/docs/figures/example.svg)
 
 ## Search a command palette
 
@@ -34,8 +36,10 @@ let first = results[0].index;
 assert_eq!(commands.get(first).unwrap().as_str(), "Open file");
 ```
 
-The index returns every match, highest score first. Equal scores keep their
-original order. For a narrower query it can search just the previous matches.
+For `opf`, the matching characters in `Open file` are `O`, `p` and `f` at
+positions 0, 1 and 5. The index returns every match, highest score first.
+Equal scores keep their original order. For a narrower query the index
+can search just the previous matches.
 Backspacing or changing an exclusion can bring items back, so the index
 rescans when needed.
 
@@ -53,6 +57,8 @@ ties, so these numbers measure the whole ranking operation.
 | `src render` in paths | 2,048 / 8,192 | 1,535.09 µs | **462.22 µs** |
 | `rs` in paths | 8,192 / 8,192 | 2,549.90 µs | **194.81 µs** |
 | `cafe` in city names | 1,024 / 8,192 | 2,232.86 µs | **553.80 µs** |
+
+![Ranking speedups range from 3.32× for src render to 13.09× for rs across the five selected queries.](https://raw.githubusercontent.com/tui-lipan/lipan-match/ed19aa47be76bd4d660f71910d2d5e46b98ca38e/docs/figures/performance.svg)
 
 **Matching and highlighting alone.** With both libraries given prepared
 labels, lipan-match was 2.06× to 13.17× faster across six queries. When
@@ -123,7 +129,7 @@ assert_eq!(matches[0].index, 0);
 
 ## Documentation
 
-- [Measurements and reproduction](https://github.com/tui-lipan/lipan-match/blob/main/BENCHMARKS.md) separates ranking, highlighting and index preparation.
+- [The benchmark guide](https://github.com/tui-lipan/lipan-match/blob/main/BENCHMARKS.md) separates ranking, highlighting and index preparation.
 - [Typing example](https://github.com/tui-lipan/lipan-match/blob/main/examples/typing.rs) shows how to verify every result against a full rescan.
 - [Contributing](https://github.com/tui-lipan/lipan-match/blob/main/CONTRIBUTING.md) covers native and WebAssembly checks.
 
