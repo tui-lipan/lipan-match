@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="166" viewBox="0 0 640 166" role="img" aria-labelledby="title description" font-family="DejaVu Sans, sans-serif">
+  <title id="title">Matching a command</title>
+  <desc id="description">The query opf ranks Open file above Open folder. Both match at character positions 0, 1 and 5.</desc>
+  <rect x="0" y="0" width="640" height="166" rx="14" fill="#101c30"/>
+  <text x="24" y="33" fill="#bfcee4" font-size="16" font-weight="700" text-anchor="start">Command palette</text>
+  <text x="616" y="33" fill="#bfcee4" font-size="16" font-weight="400" text-anchor="end">2 matches</text>
+  <rect x="24" y="49" width="592" height="1" rx="0" fill="#394962"/>
+  <rect x="18" y="62" width="368" height="41" rx="7" fill="#243c58"/>
+  <text x="35" y="90" fill="#72efd2" font-size="22" font-weight="700" text-anchor="start" font-family="DejaVu Sans Mono, monospace">Op</text>
+  <text x="61.5" y="90" fill="#f5f8ff" font-size="22" font-weight="400" text-anchor="start" font-family="DejaVu Sans Mono, monospace">en</text>
+  <text x="101" y="90" fill="#72efd2" font-size="22" font-weight="700" text-anchor="start" font-family="DejaVu Sans Mono, monospace">f</text>
+  <text x="114.25" y="90" fill="#f5f8ff" font-size="22" font-weight="400" text-anchor="start" font-family="DejaVu Sans Mono, monospace">ile</text>
+  <rect x="35" y="95" width="26" height="2" rx="1" fill="#72efd2"/>
+  <rect x="101" y="95" width="13" height="2" rx="1" fill="#72efd2"/>
+  <text x="35" y="135" fill="#72efd2" font-size="22" font-weight="700" text-anchor="start" font-family="DejaVu Sans Mono, monospace">Op</text>
+  <text x="61.5" y="135" fill="#f5f8ff" font-size="22" font-weight="400" text-anchor="start" font-family="DejaVu Sans Mono, monospace">en</text>
+  <text x="101" y="135" fill="#72efd2" font-size="22" font-weight="700" text-anchor="start" font-family="DejaVu Sans Mono, monospace">f</text>
+  <text x="114.25" y="135" fill="#f5f8ff" font-size="22" font-weight="400" text-anchor="start" font-family="DejaVu Sans Mono, monospace">older</text>
+  <rect x="35" y="140" width="26" height="2" rx="1" fill="#72efd2"/>
+  <rect x="101" y="140" width="13" height="2" rx="1" fill="#72efd2"/>
+  <text x="430" y="88" fill="#bfcee4" font-size="16" font-weight="400" text-anchor="start">Query</text>
+  <text x="429" y="130" fill="#72efd2" font-size="27" font-weight="700" text-anchor="start" font-family="DejaVu Sans Mono, monospace">opf</text>
+  <rect x="483" y="106" width="2" height="28" rx="0" fill="#72efd2"/>
+</svg>

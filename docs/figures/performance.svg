@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="253" viewBox="0 0 640 253" role="img" aria-labelledby="title description" font-family="DejaVu Sans, sans-serif">
+  <title id="title">Command palette ranking</title>
+  <desc id="description">Ranking speedups range from 3.32× for src render to 13.09× for rs across the five selected queries.</desc>
+  <rect x="0" y="0" width="640" height="253" rx="12" fill="#f1f5fa"/>
+  <text x="22" y="31" fill="#15243b" font-size="18" font-weight="700" text-anchor="start">Command palette ranking</text>
+  <text x="22" y="54" fill="#40526c" font-size="15" font-weight="400" text-anchor="start">Time with nucleo-matcher divided by time with lipan-match</text>
+  <text x="22" y="82" fill="#15243b" font-size="16" font-weight="500" text-anchor="start">git</text>
+  <rect x="236" y="69" width="108.3" height="15" rx="1" fill="#087966"/>
+  <text x="617" y="82" fill="#15243b" font-size="16" font-weight="700" text-anchor="end">4.89×</text>
+  <text x="22" y="117" fill="#15243b" font-size="16" font-weight="500" text-anchor="start">094spl</text>
+  <rect x="236" y="104" width="75.97" height="15" rx="1" fill="#087966"/>
+  <text x="617" y="117" fill="#15243b" font-size="16" font-weight="700" text-anchor="end">3.43×</text>
+  <text x="22" y="152" fill="#15243b" font-size="16" font-weight="500" text-anchor="start">src render</text>
+  <rect x="236" y="139" width="73.58" height="15" rx="1" fill="#087966"/>
+  <text x="617" y="152" fill="#15243b" font-size="16" font-weight="700" text-anchor="end">3.32×</text>
+  <text x="22" y="187" fill="#15243b" font-size="16" font-weight="500" text-anchor="start">rs</text>
+  <rect x="236" y="174" width="290" height="15" rx="1" fill="#087966"/>
+  <text x="617" y="187" fill="#15243b" font-size="16" font-weight="700" text-anchor="end">13.09×</text>
+  <text x="22" y="222" fill="#15243b" font-size="16" font-weight="500" text-anchor="start">cafe</text>
+  <rect x="236" y="209" width="89.33" height="15" rx="1" fill="#087966"/>
+  <text x="617" y="222" fill="#15243b" font-size="16" font-weight="700" text-anchor="end">4.03×</text>
+  <rect x="235" y="62" width="1" height="167" rx="0" fill="#94a3b8"/>
+</svg>
