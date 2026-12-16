@@ -1,29 +1,75 @@
-# lipan-match
+<h1 align="center">lipan-match</h1>
 
-Rank command names, paths and other short labels with a dependency-free Rust
-matcher. It runs on native targets and WebAssembly and forbids unsafe code.
+<p align="center">
+  Find a command, a file or a symbol as you type, and highlight the letters that matched.
+</p>
 
-Install it with `cargo add lipan-match`. See the [API documentation](https://docs.rs/lipan-match) for the full set of matching options.
+<p align="center">
+  <a href="https://crates.io/crates/lipan-match">crates.io</a>
+  ·
+  <a href="https://docs.rs/lipan-match">API reference</a>
+  ·
+  <a href="#performance">Performance</a>
+  ·
+  <a href="https://github.com/tui-lipan/lipan-match/actions/workflows/ci.yml">CI</a>
+  ·
+  <a href="#license">MIT or Apache-2.0</a>
+</p>
 
-For a fixed collection, prepare the labels once. Each search returns every
-match in descending score order, breaking ties in source order.
+Type `opf` and find <strong>Op</strong>en <strong>f</strong>ile. Type `cafe` and find **Café**.
+lipan-match ranks short labels and tells you which characters to highlight.
+It runs on native targets and WebAssembly, uses safe Rust and has no dependencies.
+
+## Search a command palette
+
+Run `cargo add lipan-match` with Rust 1.96 or later. Build the index when the list
+changes, then reuse it on every keystroke.
 
 ```rust
 use lipan_match::{Matcher, SearchIndex};
 
 let mut commands = SearchIndex::new(["Close", "Open file", "Open folder"]);
-assert_eq!(commands.search(Matcher::fuzzy("op")).len(), 2);
-let first = commands.search(Matcher::fuzzy("opf"))[0];
-assert_eq!(commands.get(first.index).unwrap().as_str(), "Open file");
+let results = commands.search(Matcher::fuzzy("opf"));
+let first = results[0].index;
+assert_eq!(commands.get(first).unwrap().as_str(), "Open file");
 ```
 
-The index retains one complete result set. It rechecks only those rows when
-the new query can only narrow the search. Deletions, changes in case or accent
-handling and edits to exclusions can bring rows back. These trigger a full
-search. Rebuild the index when the labels change.
+The index returns every match, highest score first. Equal scores keep their
+original order. For a narrower query it can search just the previous matches.
+Backspacing or changing an exclusion can bring items back, so the index
+rescans when needed.
 
-For a stream of rows, reuse a matcher and a highlight buffer. Positions count
-Unicode scalar values in the original string, starting at zero.
+## Performance
+
+**Ranking a command palette.** These are selected measurements from tui-lipan
+on Linux x86-64. Both versions prepared the query, found matches and sorted
+the results. The integration also changed how it stores highlights and handles
+ties, so these numbers measure the whole ranking operation.
+
+| Query | Matches / items | With nucleo-matcher 0.3.1 | With lipan-match |
+|---|---:|---:|---:|
+| `git` in a small palette | 24 / 64 | 11.78 µs | **2.41 µs** |
+| `094spl` in paths | 11 / 8,192 | 324.39 µs | **94.60 µs** |
+| `src render` in paths | 2,048 / 8,192 | 1,535.09 µs | **462.22 µs** |
+| `rs` in paths | 8,192 / 8,192 | 2,549.90 µs | **194.81 µs** |
+| `cafe` in city names | 1,024 / 8,192 | 2,232.86 µs | **553.80 µs** |
+
+**Matching and highlighting alone.** With both libraries given prepared
+labels, lipan-match was 2.06× to 13.17× faster across six queries. When
+only Nucleo had prepared labels, it won three of the six. The scorers
+can rank the same candidates differently.
+
+**Typing into a fixed list.** Over 8,192 paths, typing `search` one letter
+at a time took **0.89 ms** with a warm index and **1.49 ms** with six full
+rescans. Preparing the index took another 0.27 ms. Try the
+[standalone benchmark](https://github.com/tui-lipan/lipan-match/blob/main/BENCHMARKS.md) with your own paths.
+
+## Highlight the original text
+
+For a stream of results, compile one query and reuse the output buffer.
+Offsets count **Unicode scalar values** in the original string, starting at
+zero. Use them with `chars().enumerate()`. A single letter can match several
+query characters.
 
 ```rust
 use lipan_match::Matcher;
@@ -32,25 +78,56 @@ let mut matcher = Matcher::fuzzy("strasse");
 let mut hits = Vec::new();
 assert!(matcher.indices("Straße", &mut hits).is_some());
 assert_eq!(hits, [0, 1, 2, 3, 4, 5]);
-assert_eq!(matcher.indices("Road", &mut hits), None);
+assert!(matcher.indices("Road", &mut hits).is_none());
 assert!(hits.is_empty());
 ```
 
-- Separate terms with spaces. Every term must match in the same field.
-  Escape a space with `\ `. Uppercase letters make a term case-sensitive.
-- Plain queries fold common Latin and Greek accents. Accented terms keep
-  their accents. Folding supports common decomposed forms, ligatures and
-  case expansions. It covers a subset of Unicode normalization.
-- Use `Matcher::new` to configure case, accents, substring or exact matching.
-  `Matcher::explorer` also understands `^prefix`, `suffix$`, `^exact$`,
-  `'substring` and `!exclude`. Scores are meaningful within one query.
-- With `Matcher::fuzzy("serach").typo_tolerance(true)`, a positive fuzzy
-  term of 4–64 folded characters may match a contiguous span with a single
-  substitution, adjacent swap or extra query character. A missing letter
-  already works through ordinary subsequence matching. Ordinary matches
-  receive higher scores. Typo tolerance is off by default.
+When you already own the collection and its ordering, prepare each field
+with `PreparedText::new` and call `indices_prepared` to reuse its folded text.
+Compare scores within the same query.
+
+## Search paths
+
+`Matcher::fuzzy` treats spaces as term separators. Every term must match in
+the same field. Escape a literal space with `\ `. Choose `Matcher::explorer`
+when you want these extra operators.
+
+| Query | Match |
+|---|---|
+| `^src/` | Paths starting with `src/` |
+| `.rs$` | Paths ending in `.rs` |
+| `^main.rs$` | The whole label `main.rs` |
+| `'render` | The consecutive letters `render` |
+| `^src/ .rs$ !test` | Rust files under `src/` whose paths omit `test` |
+
+```rust
+use lipan_match::{Matcher, SearchIndex};
+
+let mut files = SearchIndex::new(["src/app.rs", "src/tests.rs", "README.md"]);
+let matches = files.search(Matcher::explorer("^src/ .rs$ !test"));
+assert_eq!(matches.len(), 1);
+assert_eq!(matches[0].index, 0);
+```
+
+## Control how forgiving a search is
+
+- **Case.** An uppercase letter makes its term case-sensitive. Use
+  `Matcher::new` to set the case policy, accent handling and match mode.
+- **Accents.** Plain terms fold common Latin and Greek accents. Accented
+  terms keep their accents. Folding covers common decomposed forms, ligatures
+  and case expansions. It implements a subset of Unicode normalization.
+- **Typos.** Opt in with `Matcher::fuzzy("serach").typo_tolerance(true)`.
+  Each positive fuzzy term of 4–64 folded characters may match a contiguous
+  span with one substitution, adjacent swap or extra query character.
+  Ordinary subsequences already allow missing letters and score higher.
+
+## Documentation
+
+- [Measurements and reproduction](https://github.com/tui-lipan/lipan-match/blob/main/BENCHMARKS.md) separates ranking, highlighting and index preparation.
+- [Typing example](https://github.com/tui-lipan/lipan-match/blob/main/examples/typing.rs) shows how to verify every result against a full rescan.
+- [Contributing](https://github.com/tui-lipan/lipan-match/blob/main/CONTRIBUTING.md) covers native and WebAssembly checks.
 
 ## License
 
-Use this crate under either the [MIT license](LICENSE-MIT) or the
-[Apache License, Version 2.0](LICENSE-APACHE), at your option.
+Use lipan-match under either the [MIT license](https://github.com/tui-lipan/lipan-match/blob/main/LICENSE-MIT)
+or the [Apache License 2.0](https://github.com/tui-lipan/lipan-match/blob/main/LICENSE-APACHE).
