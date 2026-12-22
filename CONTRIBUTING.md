@@ -25,3 +25,18 @@ ranking over six keystrokes. To try your own paths, run
 `git ls-files | cargo run --release --example typing -- --stdin`.
 The example checks every result and separates initial preparation from the
 median time to rank the full sequence.
+
+## Checking file search results
+
+After a change to matching, scoring or highlights, run this command and
+review the difference in the wanted files and their highlights.
+
+```sh
+cd comparison
+cargo run --release --locked > results.md
+git diff results.md
+```
+
+CI fails when `results.md` is out of date. Keep the queries and expected
+answers as they are when a result gets worse. The [comparison notes](comparison/README.md)
+list the sources of the paths and the rules.

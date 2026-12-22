@@ -28,3 +28,11 @@ jobs:
           cargo tree --edges normal,build --prefix none > "$RUNNER_TEMP/tree"
           test "$(wc -l < "$RUNNER_TEMP/tree")" -eq 1
       - run: cargo package
+      - name: Compare file search results
+        working-directory: comparison
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo run --release --locked > "$RUNNER_TEMP/results.md"
+          diff results.md "$RUNNER_TEMP/results.md"

@@ -80,3 +80,67 @@ The times exclude preparing the fields. With preconverted Nucleo fields
 and raw lipan-match strings the ratios ranged from 0.72× to 7.27×.
 Nucleo finished first on `xyz`, `094spl` and `cafe` in that setup.
 Use the same preparation policy on both sides when evaluating a new corpus.
+
+## Check the results on file searches
+
+A faster search is only useful if it finds the right file. The
+[comparison](comparison/README.md) runs 39 queries over 234 file paths
+from ripgrep and nine other projects, including typos, separators and
+accented names. The paths, queries and expected answers were committed
+before either engine ran.
+
+| Queries | Engine | Wanted file first | Missed | Expected highlight | Mean time per query |
+|---|---|---:|---:|---:|---:|
+| 5 names | nucleo-matcher | 5 | 0 | 5 of 5 | 8.42 µs |
+| | lipan-match | 5 | 0 | 5 of 5 | 0.88 µs |
+| | lipan-match, typos on | 5 | 0 | 5 of 5 | 23.80 µs |
+| 5 abbreviations | nucleo-matcher | 5 | 0 | 5 of 5 | 8.11 µs |
+| | lipan-match | 5 | 0 | 5 of 5 | 0.65 µs |
+| | lipan-match, typos on | 5 | 0 | 5 of 5 | 23.83 µs |
+| 8 with separators | nucleo-matcher | 4 | 2 | 6 of 6 | 12.73 µs |
+| | lipan-match | 5 | 2 | 5 of 6 | 3.65 µs |
+| | lipan-match, typos on | 7 | 0 | 7 of 8 | 21.11 µs |
+| 10 with typos | nucleo-matcher | 4 | 6 | 3 of 4 | 8.29 µs |
+| | lipan-match | 4 | 6 | 3 of 4 | 1.17 µs |
+| | lipan-match, typos on | 7 | 1 | 8 of 9 | 22.82 µs |
+| 11 with accents | nucleo-matcher | 8 | 2 | 8 of 9 | 7.32 µs |
+| | lipan-match | 11 | 0 | 10 of 11 | 1.70 µs |
+| | lipan-match, typos on | 11 | 0 | 10 of 11 | 24.98 µs |
+| **All 39** | nucleo-matcher | 26 | 10 | 27 of 29 | 8.92 µs |
+| | lipan-match | 30 | 8 | 28 of 31 | 1.72 µs |
+| | lipan-match, typos on | 35 | 1 | 35 of 38 | 23.33 µs |
+
+The highlight column counts only the queries whose wanted file was found.
+Every highlight on all returned rows did spell its query. A highlight that
+differs from the expected one marks valid letters in a less useful place.
+
+Times are from one pinned AMD Ryzen 7 9700X core and cover compiling the
+query, scoring prepared fields and sorting. Compare them with each other,
+not with the Intel results above. [timings.md](comparison/timings.md) has
+every query, and [results.md](comparison/results.md) has the top three rows
+with scores and highlights.
+
+### Known misses
+
+- **Typo tolerance is slower.** It took about 14 times as long as the
+  defaults and 2.6 times as long as nucleo-matcher. It returned seven more
+  wanted files.
+- **Scattered matches outrank corrected typos.** With typo tolerance on,
+  `serach.rs` puts `crates/core/search.rs` eleventh and `gitingore` puts
+  `.gitignore` second. Any ordinary subsequence scores higher than an edit.
+- **One edit per term.** No setting finds `hyperlink.rs` for `hyprelnik`.
+- **Separators are literal.** Without typo tolerance, `line-buffer` misses
+  `line_buffer.rs` and `flags\mod.rs` misses `flags/mod.rs`. Both engines
+  behave this way.
+- **Some highlights are scattered.** For `printer/json`, lipan-match marks
+  `[printe]r/s[r]c[/json].rs`, while nucleo-matcher marks
+  `[printer/]src/[json].rs`. For `umlaut` it takes the last letter from the
+  `.txt` extension.
+- **Ties follow input order.** `core flags mod` puts `flags/mod.rs` third
+  in both engines, behind two deeper `mod.rs` files with the same score.
+- **nucleo-matcher and Unicode.** It misses `Begrænset.js` for `begraenset`
+  and `βάρβαροι.js` for `βαρβαροι`, and puts `Straße.xml` sixth for `strasse`.
+
+The sample is small and mostly one Rust project. The author knew how
+lipan-match scores when choosing the queries. Use the counts to find weak
+spots, not to predict accuracy on another collection.

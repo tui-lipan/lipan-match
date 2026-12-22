@@ -46,3 +46,18 @@ answers the query or another reasonable highlight of the same file.
   case and accents, allowing one edit when typo tolerance is on. The first
   wanted path is also compared with the brackets. A combining accent may
   be highlighted or not.
+
+## Run it
+
+```sh
+cargo run --release --locked > results.md
+cargo run --release --locked -- --time
+```
+
+[results.md](results.md) has the position of each wanted file and the top
+three rows with highlights. It is the same on every machine. The second
+command prints how long each query takes with the same fields. It times
+compiling the query, scoring all 234 paths and sorting, but not
+highlighting. The engines take turns for 31 rounds of ten passes in each of
+five processes, and the table shows the median of the five process medians.
+[timings.md](timings.md) records one run.
