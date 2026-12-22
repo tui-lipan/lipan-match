@@ -1,0 +1,39 @@
+name	main.rs	crates/core/[main.rs]
+name	hiargs	crates/core/flags/[hiargs].rs
+name	changelog	[CHANGELOG].md
+name	sherlock.gz	tests/data/[sherlock.gz]
+name	mmap	crates/searcher/src/searcher/[mmap].rs
+short	linebuf	crates/searcher/src/[line]_[buf]fer.rs
+short	hypal	crates/printer/src/[hyp]erlink_[al]iases.rs
+short	deftypes	crates/ignore/src/[def]ault_[types].rs
+short	nonmatch	crates/regex/src/[non]_[match]ing.rs
+short	relcheck	[REL]EASE-[CHECK]LIST.md
+separator	printer/json	crates/[printer/]src/[json].rs	crates/[printer]/src[/json].rs
+separator	globset lib	crates/[globset]/src/[lib].rs
+separator	searcher mod.rs	crates/searcher/src/[searcher]/[mod.rs]	crates/[searcher]/src/searcher/[mod.rs]
+separator	core flags mod	crates/[core]/[flags]/[mod].rs
+separator	test util	[test]s/[util].rs
+separator	special characters safe.json	playground/fs-serve/root/src/[special] [characters] åäö/[safe.json]
+separator	line-buffer	crates/searcher/src/[line_buffer].rs
+separator	flags\mod.rs	crates/core/[flags/mod.rs]
+typo	serach.rs	crates/core/[search.rs]
+typo	gitingore	.[gitignore]	crates/ignore/src/[gitignore].rs
+typo	hyperlnik	crates/printer/src/[hyperlink].rs
+typo	cargo.tmol	[Cargo.toml]
+typo	escepe	crates/cli/src/[escape].rs
+typo	decommpress	crates/cli/src/[decompress].rs
+typo	overides	crates/ignore/src/[over]r[ides].rs	crates/ignore/src/[ove]r[rides].rs
+typo	sumary.rs	crates/printer/src/[sum]m[ary.rs]	crates/printer/src/[su]m[mary.rs]
+typo	regresion	tests/[regres]s[ion].rs	tests/[regre]s[sion].rs
+typo	hyprelnik	crates/printer/src/[hyperlink].rs
+accent	miserables	docs/static/shared/examples/images/les-[misérables].webp	docs/static/shared/examples/images/les-[misérables].webp
+accent	misérables	docs/static/shared/examples/images/les-[misérables].webp	docs/static/shared/examples/images/les-[misérables].webp
+accent	voila	src/Symfony/Component/AssetMapper/Tests/Fixtures/non_ascii/[voilà].css
+accent	strasse	src/libraries/System.Private.Xml/tests/Xslt/TestFiles/TestData/XsltApiV2/[Straße].xml
+accent	begraenset	tests/registry/npm/@denotest/unicode-subpath/1.0.0/dist/[Begrænset].js
+accent	begrænset	tests/registry/npm/@denotest/unicode-subpath/1.0.0/dist/[Begrænset].js
+accent	βαρβαροι	tests/unit_node/testdata/worker_module/[βάρβαροι].js
+accent	heilstatten.png	tests/data/beelitz_[heilstätten.png]
+accent	ancien regime	docs/static/shared/examples/images/the-[ancien]-[régime]-and-the-revolution.webp
+accent	umlaut	src/vs/workbench/services/search/test/node/fixtures/[üm] [laut]汉语/汉语.txt
+accent	汉语.txt	src/vs/workbench/services/search/test/node/fixtures/üm laut汉语/[汉语.txt]
