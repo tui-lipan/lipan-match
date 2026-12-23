@@ -40,3 +40,12 @@ git diff results.md
 CI fails when `results.md` is out of date. Keep the queries and expected
 answers as they are when a result gets worse. The [comparison notes](comparison/README.md)
 list the sources of the paths and the rules.
+
+For changes to query refinement or prepared fields, check each keystroke
+against a raw rescan from `comparison/` as CI does.
+
+```sh
+cargo run --release --locked --example typos -- --stdin --dump < paths.txt > /dev/null
+```
+
+For performance measurements, use the [six-repository corpus](comparison/README.md#typing-across-six-repositories).

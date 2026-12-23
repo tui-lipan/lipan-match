@@ -36,3 +36,4 @@ jobs:
           cargo test --locked
           cargo run --release --locked > "$RUNNER_TEMP/results.md"
           diff results.md "$RUNNER_TEMP/results.md"
+          cargo run --release --locked --example typos -- --stdin --dump < paths.txt > /dev/null
