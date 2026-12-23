@@ -94,8 +94,10 @@ assert!(hits.is_empty());
 When you already own the collection and its ordering, prepare each field
 with `PreparedText::new` and call `indices_prepared` to reuse its folded text.
 For ranking, `score_prepared` uses cached character positions on ASCII labels
-of 32–128 bytes for case-insensitive fuzzy terms up to 16 bytes. Each such
-label uses 128 bytes of masks plus shared allocation overhead.
+of 32–128 bytes for case-insensitive fuzzy terms up to 16 bytes. The masks
+use 56, 84 or 112 bytes per label, plus shared allocation overhead.
+Unicode labels cache the folded text and record where offsets change
+after a letter expands or a combining mark joins the preceding letter.
 Compare scores within the same query.
 
 ## Search paths

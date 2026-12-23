@@ -5,17 +5,35 @@ pub(super) mod positions;
 use std::cmp::Reverse;
 use std::sync::Arc;
 
-use super::{Kind, Matcher, Scratch, Term, contiguous, fuzzy};
+use self::positions::Positions;
+use super::{Kind, Matcher, Scratch, Term, contiguous, fuzzy, unicode};
 
 /// A field indexed once for repeated queries. Clones share the original
 /// UTF-8 string and any folded Unicode data or ASCII position masks.
 #[derive(Clone, Debug)]
 pub struct PreparedText {
     text: Arc<str>,
-    positions: Option<Arc<positions::Positions>>,
+    cache: Cache,
     mask: u64,
+}
+
+// Only one representation is needed per field. Store the basename offset
+// with that representation so a short ASCII offset fits beside the tag.
+#[derive(Clone, Debug)]
+enum Cache {
+    Plain(usize),
+    Bits64(u8, Arc<Positions<8>>),
+    Bits96(u8, Arc<Positions<12>>),
+    Bits128(u8, Arc<Positions<16>>),
+    Folded(Arc<Folded>),
+}
+
+#[derive(Debug)]
+struct Folded {
     basename: usize,
-    folded: Option<Arc<Scratch>>,
+    chars: Box<[char]>,
+    positions: Box<[(u32, u32)]>,
+    initials: Box<[u64]>,
 }
 
 // Collisions only admit extra candidates. Keep the 26 letters and 10
@@ -28,33 +46,43 @@ impl PreparedText {
     /// Index a single label or path. Pass an existing Arc to reuse its storage.
     pub fn new(text: impl Into<Arc<str>>) -> Self {
         let text = text.into();
-        let folded = (!text.is_ascii()).then(|| {
-            let mut scratch = Scratch::default();
+        let (mask, cache) = if text.is_ascii() {
+            let mask = text.bytes().fold(0, |mask, c| mask | bit(char::from(c)));
+            let bytes = text.as_bytes();
+            let base = <u8 as fuzzy::Unit>::basename(bytes);
+            // The offset fits in one byte whenever we cache position masks.
+            let cache = match bytes.len() {
+                32..=64 => Cache::Bits64(base as u8, Arc::new(Positions::new(bytes))),
+                65..=96 => Cache::Bits96(base as u8, Arc::new(Positions::new(bytes))),
+                97..=128 => Cache::Bits128(base as u8, Arc::new(Positions::new(bytes))),
+                _ => Cache::Plain(base),
+            };
+            (mask, cache)
+        } else {
+            let mut scratch = Scratch {
+                chars: Vec::with_capacity(text.chars().count()),
+                ..Scratch::default()
+            };
             scratch.fold(&text, true, true);
-            Arc::new(scratch)
-        });
-        let mask = if let Some(folded) = &folded {
-            mask(&folded.chars)
-        } else {
-            text.bytes().fold(0, |mask, c| mask | bit(char::from(c)))
+            let mask = mask(&scratch.chars);
+            let folded = Folded {
+                basename: <char as fuzzy::Unit>::basename(&scratch.chars),
+                chars: scratch.chars.into_boxed_slice(),
+                positions: scratch.positions.into_boxed_slice(),
+                initials: scratch.initials.into_boxed_slice(),
+            };
+            (mask, Cache::Folded(Arc::new(folded)))
         };
-        let basename = match &folded {
-            Some(data) => <char as fuzzy::Unit>::basename(&data.chars),
-            None => <u8 as fuzzy::Unit>::basename(text.as_bytes()),
-        };
-        // Short labels are cheaper to scan. Keep the 128-byte position
-        // table out of fields that cannot use it, and share it on clone.
-        let positions = if folded.is_none() && (32..=positions::WIDTH).contains(&text.len()) {
-            Some(Arc::new(positions::Positions::new(text.as_bytes())))
-        } else {
-            None
-        };
-        Self {
-            positions,
-            text,
-            mask,
-            basename,
-            folded,
+        Self { text, mask, cache }
+    }
+
+    fn basename(&self) -> usize {
+        match self.cache {
+            Cache::Plain(base) => base,
+            Cache::Bits64(base, _) | Cache::Bits96(base, _) | Cache::Bits128(base, _) => {
+                usize::from(base)
+            }
+            Cache::Folded(ref data) => data.basename,
         }
     }
 
@@ -84,10 +112,10 @@ impl Term {
     // swap removes none. Collisions and repeated letters can admit extra
     // candidates. Check each term separately for its own edit budget.
     fn may_match(&self, field: &PreparedText) -> bool {
-        if self.negative || field.folded.is_some() && !self.can_use_folded() {
+        if self.negative || matches!(field.cache, Cache::Folded(_)) && !self.can_use_folded() {
             return true;
         }
-        if self.needs_unicode && field.folded.is_none() {
+        if self.needs_unicode && !matches!(field.cache, Cache::Folded(_)) {
             return false;
         }
         let missing = self.mask & !field.mask;
@@ -137,7 +165,7 @@ impl Matcher {
         hits.clear();
         // Non-default folding and anchors operate on the original text.
         // A mask computed after folding cannot reject a raw Unicode query.
-        if let Some(folded) = &field.folded {
+        if let Cache::Folded(folded) = &field.cache {
             if let [term] = self.terms.as_slice()
                 && !term.negative
                 && term.can_use_folded()
@@ -151,7 +179,7 @@ impl Matcher {
                         &term.chars,
                         true,
                         Some(hits),
-                        Some(field.basename),
+                        Some(folded.basename),
                         &folded.initials,
                     )?
                     .0
@@ -164,7 +192,7 @@ impl Matcher {
                         term.mask & !field.mask != 0,
                     )?
                 };
-                folded.remap(hits);
+                unicode::remap(&folded.positions, hits);
                 hits.dedup();
                 return Some(score);
             }
@@ -193,7 +221,7 @@ impl Matcher {
                     term.text.as_bytes(),
                     term.ignore_case,
                     Some(hits),
-                    Some(field.basename),
+                    Some(field.basename()),
                     &[],
                 )
                 .map(|pair| pair.0);
@@ -213,14 +241,17 @@ impl Matcher {
         field: &PreparedText,
         scratch: &mut Vec<u32>,
     ) -> Option<(u32, bool)> {
-        if field.folded.is_none() {
+        if !matches!(field.cache, Cache::Folded(_)) {
             if self.required & !field.mask != 0 {
                 return None;
             }
-            if self.use_positions
-                && let Some(positions) = &field.positions
-            {
-                return positions.rank(self, field, scratch);
+            if self.use_positions {
+                match &field.cache {
+                    Cache::Bits64(base, p) => return p.rank(self, field, *base, scratch),
+                    Cache::Bits96(base, p) => return p.rank(self, field, *base, scratch),
+                    Cache::Bits128(base, p) => return p.rank(self, field, *base, scratch),
+                    _ => {}
+                }
             }
             if let Some(term) = self.ascii_fuzzy() {
                 return fuzzy::scan_prepared(
@@ -228,7 +259,7 @@ impl Matcher {
                     term.text.as_bytes(),
                     term.ignore_case,
                     None,
-                    Some(field.basename),
+                    Some(field.basename()),
                     &[],
                 );
             }

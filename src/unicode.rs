@@ -8,7 +8,9 @@ pub(super) struct Scratch {
     pub(super) chars: Vec<char>,
     // Folding loses case transitions. Allocate only for labels that have one.
     pub(super) initials: Vec<u64>,
-    pub(super) positions: Vec<u32>,
+    // Each pair starts a range of folded offsets that map one-to-one
+    // to the original text, starting at the second offset.
+    pub(super) positions: Vec<(u32, u32)>,
 }
 
 impl Scratch {
@@ -37,38 +39,52 @@ impl Scratch {
                     let composed = compose(*base, c, normalize, ignore_case);
                     if let Some(letter) = composed {
                         *base = letter;
-                        if self.positions.is_empty() {
-                            self.positions.extend(0..i as u32);
+                        // Consecutive marks shift the same next character.
+                        let next = self.chars.len() as u32;
+                        let source = (i + 1) as u32;
+                        if let Some((at, original)) = self.positions.last_mut()
+                            && *at == next
+                        {
+                            *original = source;
+                        } else {
+                            self.positions.push((next, source));
                         }
                         continue;
                     }
                 }
                 if let Some(expanded) = expansion(c, ignore_case, normalize) {
-                    if self.positions.is_empty() {
-                        self.positions.extend(0..i as u32);
+                    // The first letter continues the current range. Each
+                    // additional letter points back to the same scalar.
+                    for offset in 1..expanded.len() {
+                        self.positions
+                            .push(((self.chars.len() + offset) as u32, i as u32));
                     }
                     self.chars.extend(expanded.chars());
-                    self.positions
-                        .extend(std::iter::repeat_n(i as u32, expanded.len()));
                     continue;
                 }
                 if normalize {
                     c = strip_accent(c);
                 }
             }
-            if !self.positions.is_empty() {
-                self.positions.push(i as u32);
-            }
             self.chars.push(if ignore_case { fold(c) } else { c });
         }
     }
+}
 
-    pub(super) fn remap(&self, hits: &mut [u32]) {
-        if !self.positions.is_empty() {
-            for i in hits {
-                *i = self.positions[*i as usize];
-            }
+// Each term supplies sorted hits, so we only have to cross each range once.
+pub(super) fn remap(mut changes: &[(u32, u32)], hits: &mut [u32]) {
+    if changes.is_empty() {
+        return;
+    }
+    let mut origin = (0, 0);
+    for hit in hits {
+        while let Some((&change, rest)) = changes.split_first()
+            && change.0 <= *hit
+        {
+            origin = change;
+            changes = rest;
         }
+        *hit = origin.1 + (*hit - origin.0);
     }
 }
 

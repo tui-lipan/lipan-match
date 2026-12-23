@@ -142,3 +142,29 @@ perf record -o target/typing.data -e cpu-clock:u -F 997 -- \
     taskset -c 2 target/release/examples/typos --stdin < target/diverse.txt
 perf report -i target/typing.data --stdio
 ```
+
+## Index memory
+
+The [memory example](examples/memory.rs) measures how much resident memory
+a new `SearchIndex` adds on Linux. It reads a UTF-8 label per line, keeps
+the labels in shared strings, then samples `VmRSS` immediately before and
+after preparing the index. This excludes searching, sorting and result
+storage. The full search comparison above reports peak RSS for the entire
+process, including those costs.
+
+After generating `target/diverse.txt`, run each variant in a fresh process.
+The last two add synthetic prefixes to exercise Unicode folding and the
+offset changes caused by expanding `ß` to `ss`.
+
+```sh
+cargo build --release --locked --example memory
+target/release/examples/memory < target/diverse.txt
+sed 's|.*/||' target/diverse.txt | target/release/examples/memory
+sed 's|^|漢字/|' target/diverse.txt | target/release/examples/memory
+sed 's|^|Straße/|' target/diverse.txt | target/release/examples/memory
+```
+
+For a before-and-after comparison, build the same example against both
+library revisions. Repeat each process five times and take the median
+of the reported differences. Page allocation and allocator reuse make
+these approximate measurements.

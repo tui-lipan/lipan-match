@@ -8,7 +8,7 @@
 use super::{Matcher, PreparedText, Term};
 use crate::{Kind, fuzzy, typo};
 
-pub(super) const WIDTH: usize = u128::BITS as usize;
+const WIDTH: usize = u128::BITS as usize;
 // Bound per-call stack space for the reverse pass.
 const MAX_TERM: usize = 16;
 
@@ -23,10 +23,17 @@ pub(crate) fn supports(terms: &[Term]) -> bool {
         })
 }
 
-#[derive(Clone, Debug, Default)]
-pub(super) struct Positions {
-    planes: [u128; 7],
-    initials: u128,
+// Each plane occupies 8, 12 or 16 bytes. Widen it only during lookup.
+#[derive(Debug)]
+pub(super) struct Positions<const N: usize> {
+    planes: [[u8; N]; 7],
+}
+
+#[inline]
+fn expand<const N: usize>(bytes: [u8; N]) -> u128 {
+    let mut full = [0; 16];
+    full[..N].copy_from_slice(&bytes);
+    u128::from_le_bytes(full)
 }
 
 // Invert the planes where the corresponding query bit is zero. After
@@ -56,38 +63,31 @@ fn after(bits: u128) -> u128 {
     (bits | bits.wrapping_neg()) << 1
 }
 
-impl Positions {
+impl<const N: usize> Positions<N> {
     pub(super) fn new(text: &[u8]) -> Self {
-        debug_assert!(text.is_ascii() && text.len() <= WIDTH);
-        let mut planes = [[0u8; 16]; 8];
+        debug_assert!(text.is_ascii() && text.len() <= 8 * N);
+        let mut planes = [[0u8; N]; 7];
         for (i, chunk) in text.chunks(8).enumerate() {
             let mut block = 0u64;
             for (j, &c) in chunk.iter().enumerate() {
                 let b = u64::from(c.to_ascii_lowercase());
                 // Multiply by the sum of 1 << (7*k), for k in 0..7.
-                // This copies bit k to bit 8*k, leaving the last byte
-                // for word starts in the original mixed-case text.
+                // This copies bit k to bit 8*k in its own byte lane.
                 let bits = (b * 0x0000_0408_1020_4081) & 0x0001_0101_0101_0101;
-                let initial = u64::from(fuzzy::word_start(text, i * 8 + j, &[]));
-                block |= (bits | (initial << 56)) << j;
+                block |= bits << j;
             }
             for (plane, bits) in planes.iter_mut().zip(block.to_le_bytes()) {
                 plane[i] = bits;
             }
         }
-        let mut result = Self::default();
-        for (p, bytes) in result.planes.iter_mut().zip(planes) {
-            *p = u128::from_le_bytes(bytes);
-        }
-        result.initials = u128::from_le_bytes(planes[7]);
-        result
+        Self { planes }
     }
 
     #[inline]
     fn get(&self, c: u8) -> u128 {
-        let mut positions = u128::MAX;
+        let mut positions = u128::MAX >> (WIDTH - N * 8);
         for (&plane, &invert) in self.planes.iter().zip(&INVERT[c as usize]) {
-            positions &= plane ^ invert;
+            positions &= expand(plane) ^ invert;
         }
         positions
     }
@@ -97,15 +97,17 @@ impl Positions {
         &self,
         matcher: &Matcher,
         field: &PreparedText,
+        basename: u8,
         scratch: &mut Vec<u32>,
     ) -> Option<(u32, bool)> {
+        let base = usize::from(basename);
         let mut total = 0u32;
         let mut hits = 0u128;
         for term in &matcher.terms {
             if term.typo && !term.may_match(field) {
                 return None;
             }
-            let (score, selected) = self.score(field, term, scratch)?;
+            let (score, selected) = self.score(field, term, base, scratch)?;
             total = total.saturating_add(score);
             hits |= selected;
         }
@@ -123,12 +125,13 @@ impl Positions {
         &self,
         field: &PreparedText,
         term: &Term,
+        base: usize,
         scratch: &mut Vec<u32>,
     ) -> Option<(u32, u128)> {
         let hay = field.text.as_bytes();
         let needle = term.text.as_bytes();
         let n = needle.len();
-        let base = field.basename;
+
         // Padding also compares equal to a NUL query.
         let valid = u128::MAX >> (WIDTH - hay.len());
         let mut masks = [0; MAX_TERM];
@@ -179,7 +182,8 @@ impl Positions {
             let mut runs = run >> (n - 1);
             // A whole-word suffix wins when the first span was scattered.
             let suffix = 1u128 << slack;
-            if runs & suffix & self.initials != 0
+            if runs & suffix != 0
+                && fuzzy::word_start(hay, slack, &[])
                 && first.trailing_zeros() + n as u32 != end.trailing_zeros() + 1
             {
                 runs = suffix;
@@ -202,7 +206,7 @@ impl Positions {
         }
 
         let finish = if local != 0 { local } else { end };
-        let (score, hits) = self.scattered(field, &masks[..n], finish);
+        let (score, hits) = scattered(hay, base, &masks[..n], finish);
         let score = score + compact;
         if term.typo
             && let Some((score, range)) =
@@ -212,43 +216,53 @@ impl Positions {
         }
         Some((score, hits))
     }
+}
 
-    // Follow the same two cursors as fuzzy::scan_prepared. The rightmost
-    // predecessor stays fixed even when a better initial moves a hit.
-    #[inline]
-    fn scattered(&self, field: &PreparedText, masks: &[u128], finish: u128) -> (u32, u128) {
-        let len = field.text.len();
-        let mut cursor = finish & finish.wrapping_neg();
-        let mut next = len;
-        let mut hits = 0;
-        let mut score = 0;
-        for k in (0..masks.len()).rev() {
-            let mut i = cursor.trailing_zeros() as usize;
-            let prev = if k > 0 {
-                let earlier = masks[k - 1] & (cursor - 1);
-                1u128 << (127 - earlier.leading_zeros())
+// Follow the same two cursors as fuzzy::scan_prepared. The rightmost
+// predecessor stays fixed even when a better initial moves a hit.
+#[inline]
+fn scattered(hay: &[u8], base: usize, masks: &[u128], finish: u128) -> (u32, u128) {
+    let len = hay.len();
+    let mut cursor = finish & finish.wrapping_neg();
+    let mut next = len;
+    let mut hits = 0;
+    let mut score = 0;
+    for k in (0..masks.len()).rev() {
+        let mut i = cursor.trailing_zeros() as usize;
+        let prev = if k > 0 {
+            let earlier = masks[k - 1] & (cursor - 1);
+            1u128 << (127 - earlier.leading_zeros())
+        } else {
+            0
+        };
+        let mut initial = fuzzy::word_start(hay, i, &[]);
+        if next > i + 1 && !initial {
+            if (prev << 1) & masks[k] != 0 {
+                i = prev.trailing_zeros() as usize + 1;
+                initial = fuzzy::word_start(hay, i, &[]);
             } else {
-                0
-            };
-            if next > i + 1 && self.initials & cursor == 0 {
-                if (prev << 1) & masks[k] != 0 {
-                    i = prev.trailing_zeros() as usize + 1;
-                } else {
-                    let later = masks[k] & self.initials & cursor.wrapping_neg();
+                let mut later = masks[k] & after(cursor);
+                while later != 0 {
                     let alt = later.trailing_zeros() as usize;
-                    if alt < next.min(i + fuzzy::LOOKAHEAD) {
-                        i = alt;
+                    if alt >= next.min(i + fuzzy::LOOKAHEAD) {
+                        break;
                     }
+                    if fuzzy::word_start(hay, alt, &[]) {
+                        i = alt;
+                        initial = true;
+                        break;
+                    }
+                    later &= later - 1;
                 }
             }
-            let bit = 1u128 << i;
-            score += fuzzy::gap_score(i, next, len, self.initials & bit != 0);
-            hits |= bit;
-            next = i;
-            cursor = prev;
         }
-        (score + fuzzy::position_bonus(next, field.basename), hits)
+        let bit = 1u128 << i;
+        score += fuzzy::gap_score(i, next, len, initial);
+        hits |= bit;
+        next = i;
+        cursor = prev;
     }
+    (score + fuzzy::position_bonus(next, base), hits)
 }
 
 #[cfg(test)]
@@ -257,12 +271,18 @@ mod tests {
 
     #[test]
     fn planes_preserve_every_ascii_byte_and_position() {
+        check_planes::<8>();
+        check_planes::<12>();
+        check_planes::<16>();
+    }
+
+    fn check_planes<const N: usize>() {
         let mut bytes = std::array::from_fn::<_, WIDTH, _>(|i| i as u8);
-        for _ in 0..8 {
-            let positions = Positions::new(&bytes);
+        for _ in 0..WIDTH {
+            let positions = Positions::<N>::new(&bytes[..8 * N]);
             for c in 0..=127 {
                 let mut expected = 0;
-                for (i, &byte) in bytes.iter().enumerate() {
+                for (i, &byte) in bytes[..8 * N].iter().enumerate() {
                     if byte.to_ascii_lowercase() == c {
                         expected |= 1u128 << i;
                     }

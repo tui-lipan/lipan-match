@@ -185,7 +185,7 @@ impl Term {
             scratch.prepare(field, self);
             let score =
                 self.measure(&scratch.chars, &self.chars, hits, &scratch.initials, false)?;
-            scratch.remap(&mut hits[old_len..]);
+            unicode::remap(&scratch.positions, &mut hits[old_len..]);
             score
         };
         if offset != 0 {

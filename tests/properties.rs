@@ -290,7 +290,7 @@ fn incremental_ranking_agrees_with_rebuilding_from_raw_fields() {
 fn prepared_scores_at_word_and_mask_boundaries() {
     let mut hits = vec![];
     let mut scratch = vec![];
-    for len in [7, 8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+    for len in [7, 8, 9, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129] {
         let path = format!("{}abc/Def", "_".repeat(len - 7));
         let field = PreparedText::new(path.as_str());
         for q in [
@@ -326,5 +326,26 @@ fn prepared_scores_at_word_and_mask_boundaries() {
             &mut hits,
             &mut scratch,
         );
+    }
+}
+
+#[test]
+fn sparse_unicode_offsets_survive_expansions_and_consecutive_marks() {
+    // Folded positions 0..7 map to [0, 3, 3, 4, 4, 4, 5].
+    let text = "a\u{301}\u{300}ßﬃx";
+    let field = PreparedText::new(text);
+    let mut raw = vec![];
+    let mut prepared = vec![];
+    for (q, expected) in [
+        ("assffix", &[0, 3, 4, 5][..]),
+        ("ssff", &[3, 4]),
+        ("ix", &[4, 5]),
+        ("x ss", &[3, 5]),
+    ] {
+        let mut m = Matcher::fuzzy(q);
+        let score = m.indices(text, &mut raw).unwrap();
+        assert_eq!(raw, expected, "{q}");
+        assert_eq!(m.indices_prepared(&field, &mut prepared), Some(score));
+        assert_eq!(prepared, expected, "{q}");
     }
 }
