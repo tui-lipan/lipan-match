@@ -102,3 +102,11 @@ package manifest, a multi-term Vite search, a TypeScript filename and
 Japanese text. Use `--defaults` to disable typo tolerance. Both modes
 support `--dump`. Timings exclude loading paths, index construction and
 verification. The original comparison and CI require no corpus download.
+
+To reproduce the CPU profile on Linux, choose an available core and run
+
+```sh
+perf record -o target/typing.data -e cpu-clock:u -F 997 -- \
+    taskset -c 2 target/release/examples/typos --stdin < target/diverse.txt
+perf report -i target/typing.data --stdio
+```

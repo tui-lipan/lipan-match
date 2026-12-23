@@ -91,34 +91,38 @@ before either engine ran.
 
 | Queries | Engine | Wanted file first | Missed | Expected highlight | Mean time per query |
 |---|---|---:|---:|---:|---:|
-| 5 names | nucleo-matcher | 5 | 0 | 5 of 5 | 7.86 µs |
-| | lipan-match | 5 | 0 | 5 of 5 | 0.98 µs |
-| | lipan-match, typos on | 5 | 0 | 5 of 5 | 7.14 µs |
-| 5 abbreviations | nucleo-matcher | 5 | 0 | 5 of 5 | 7.48 µs |
-| | lipan-match | 5 | 0 | 5 of 5 | 0.72 µs |
-| | lipan-match, typos on | 5 | 0 | 5 of 5 | 5.40 µs |
-| 8 with separators | nucleo-matcher | 4 | 2 | 6 of 6 | 12.72 µs |
-| | lipan-match | 5 | 2 | 5 of 6 | 1.99 µs |
-| | lipan-match, typos on | 7 | 0 | 7 of 8 | 6.83 µs |
-| 10 with typos | nucleo-matcher | 4 | 6 | 3 of 4 | 7.77 µs |
-| | lipan-match | 4 | 6 | 3 of 4 | 1.40 µs |
-| | lipan-match, typos on | 9 | 1 | 8 of 9 | 7.13 µs |
-| 11 with accents | nucleo-matcher | 8 | 2 | 8 of 9 | 6.93 µs |
-| | lipan-match | 11 | 0 | 10 of 11 | 1.59 µs |
-| | lipan-match, typos on | 11 | 0 | 10 of 11 | 8.08 µs |
-| **All 39** | nucleo-matcher | 26 | 10 | 27 of 29 | 8.52 µs |
-| | lipan-match | 30 | 8 | 28 of 31 | 1.43 µs |
-| | lipan-match, typos on | 37 | 1 | 35 of 38 | 7.12 µs |
+| 5 names | nucleo-matcher | 5 | 0 | 5 of 5 | 7.95 µs |
+| | lipan-match | 5 | 0 | 5 of 5 | 1.02 µs |
+| | lipan-match, typos on | 5 | 0 | 5 of 5 | 4.86 µs |
+| 5 abbreviations | nucleo-matcher | 5 | 0 | 5 of 5 | 7.54 µs |
+| | lipan-match | 5 | 0 | 5 of 5 | 0.76 µs |
+| | lipan-match, typos on | 5 | 0 | 5 of 5 | 3.29 µs |
+| 8 with separators | nucleo-matcher | 4 | 2 | 6 of 6 | 13.02 µs |
+| | lipan-match | 6 | 2 | 6 of 6 | 2.12 µs |
+| | lipan-match, typos on | 8 | 0 | 8 of 8 | 6.19 µs |
+| 10 with typos | nucleo-matcher | 4 | 6 | 3 of 4 | 7.93 µs |
+| | lipan-match | 4 | 6 | 3 of 4 | 1.45 µs |
+| | lipan-match, typos on | 9 | 1 | 9 of 9 | 4.61 µs |
+| 11 with accents | nucleo-matcher | 8 | 2 | 8 of 9 | 7.01 µs |
+| | lipan-match | 11 | 0 | 11 of 11 | 1.64 µs |
+| | lipan-match, typos on | 11 | 0 | 11 of 11 | 4.91 µs |
+| **All 39** | nucleo-matcher | 26 | 10 | 27 of 29 | 8.67 µs |
+| | lipan-match | 31 | 8 | 30 of 31 | 1.50 µs |
+| | lipan-match, typos on | 38 | 1 | 38 of 38 | 4.88 µs |
 
-The highlight column counts only the queries whose wanted file was found.
-Every highlight on all returned rows did spell its query. A highlight that
-differs from the expected one marks valid letters in a less useful place.
+The highlight column counts only queries whose wanted file was found.
+With typo tolerance enabled, all 38 of those files ranked first and had
+the expected highlights. Equal scores still keep input order.
 
-With typo tolerance on, `serach.rs` now puts `crates/core/[search.rs]`
-first, up from eleventh. For `gitingore`, `.[gitignore]` moved from
-second to first. A swap that corrects the filename or stem can beat
-scattered letters, while a literal run still wins. The other 37 queries
-kept their previous first-place outcomes.
+- `core flags mod` moved from third to first in both lipan-match modes.
+  Consecutive path components get one extra point when only separators
+  and combining accents fall between matches.
+- `printer/json` now highlights `[printer]/src[/json].rs`. For `umlaut`,
+  the last letter stays in `[üm] [laut]` instead of moving to `.txt`.
+- With typos enabled, `escepe` highlights `crates/cli/src/[escape].rs`.
+  The default search still needs letters from the parent directories
+  to spell that query. The transpositions `serach.rs` and `gitingore`
+  still put `search.rs` and `.gitignore` first.
 
 The last column averages the per-query medians in
 [timings.md](comparison/timings.md). Each query includes compilation,
@@ -127,50 +131,54 @@ for the top three rows with scores and highlights.
 
 ### Typing with typo tolerance
 
-The [typing comparison](comparison/README.md#typing-with-typo-tolerance)
-uses 8,424 paths, the same 234 files under 36 repository prefixes.
-Before the ranking change (`258738d`), scanning for edits accounted for
-56% of CPU samples and folding text for 14%. To repeat the profile
-from `comparison/` on Linux, run
+The [six-repository workload](comparison/README.md#typing-across-six-repositories)
+contains 59,553 distinct paths and 39,758 distinct filenames. It includes
+tests, documentation, assets and source files from Deno, Go, Hugo, ripgrep,
+Vite and VS Code. Only 15 paths contain non-ASCII characters. Keep the
+[smaller comparison](comparison/README.md#paths) for its higher proportion
+of accented names and hand-checked highlights.
 
-```sh
-cargo build --release --locked --example typos
-perf record -e cpu-clock:u -F 997 -- taskset -c 2 target/release/examples/typos
-perf report --stdio
-```
+Both builds use the same ranking and highlighting rules. Before optimization,
+scanning for one-edit matches took about 19% of CPU samples during typing
+on the larger corpus. A single edit must leave at least one of two separated
+query fragments intact. Checking those fragments lets the matcher skip
+many scans. A prepared field missing a required letter can also skip the
+ordinary subsequence search.
 
-The index can now skip candidates missing too many letters, reuse folded
-text and narrow the previous results once a term already allows edits.
-Reaching four folded characters still requires a fresh scan because
-enabling edits can bring back previously excluded files.
+| Complete query on 59,553 paths | Typos before (`fa198c3`) | Typos after (`d426853`) | Defaults (`d426853`) |
+|---|---:|---:|---:|
+| `serach.rs` | 49.62 ms | 44.98 ms | 32.81 ms |
+| `gitingore` | 28.44 ms | 25.69 ms | 17.30 ms |
+| `core flags mod` | 58.13 ms | 56.26 ms | 41.19 ms |
+| `main.rs` | 25.61 ms | 23.24 ms | 14.92 ms |
+| `strasse` | 51.23 ms | 48.36 ms | 37.98 ms |
+| `βαρβαροι` | 1.98 ms | 0.50 ms | 0.22 ms |
+| `汉语.txt` | 12.36 ms | 1.42 ms | 1.13 ms |
+| `mian.go` | 25.32 ms | 22.48 ms | 14.42 ms |
+| `package.json` | 21.12 ms | 18.91 ms | 12.24 ms |
+| `vite config` | 63.71 ms | 62.90 ms | 41.18 ms |
+| `extensoin.ts` | 32.06 ms | 29.91 ms | 19.09 ms |
+| `テスト` | 0.57 ms | 0.58 ms | 0.58 ms |
+| **Sum of medians** | **370.15 ms** | **335.25 ms** | **233.07 ms** |
+| Peak RSS | 12,048 KiB | 12,052 KiB | 12,104 KiB |
 
-Both builds below use the corrected filename ranking. For all 60
-keystrokes, the index agreed with a full rescan. The two `--dump` files
-were byte-for-byte identical across all 94,608 rows, including source
-order for ties, scores and original Unicode highlight positions.
+Each query time is the median of three process medians, with 31 sequences
+per process. Times include compiling each prefix, searching the warm index
+and sorting. Peak resident memory is the median for the whole process
+(Linux `ru_maxrss`). The optimization adds no storage per indexed field.
+On the original 8,424 paths built from 36 copies of the smaller sample,
+the sum for the seven typing sequences went from 12.42 to 10.06 ms.
 
-| Complete query typed into a warm index | Before (`9c95440`) | After (`782c7e3`) |
-|---|---:|---:|
-| `serach.rs` | 9.81 ms | 3.12 ms |
-| `gitingore` | 8.86 ms | 1.04 ms |
-| `core flags mod` | 12.56 ms | 2.79 ms |
-| `main.rs` | 6.19 ms | 0.87 ms |
-| `strasse` | 6.65 ms | 2.36 ms |
-| `βαρβαροι` | 8.63 ms | 0.87 ms |
-| `汉语.txt` | 5.30 ms | 1.15 ms |
-| **Sum of medians** | **58.00 ms** | **12.19 ms** |
-
-Each row is the median of five process medians, with 31 sequences per
-process and alternating build order. Median peak resident memory for the
-whole process (Linux `ru_maxrss`) was 3,980 KiB before and 4,044 KiB after.
-The matcher adds one 64-bit mask per compiled term. Storage per indexed
-field is unchanged.
+For all 105 keystrokes, the index agreed with a full rescan. The two
+builds produced byte-identical `--dump` output for 1,650,635 rows with
+typos enabled and 1,610,216 with defaults, including scores, order and
+original Unicode highlight positions.
 
 Both benchmarks ran on CPU 2 of an Intel Core Ultra 5 338H with Rust
 1.96.1 on Linux x86-64. On the 39 complete queries above, the mean time
-with typos enabled fell from 28.68 µs to 7.12 µs on the same machine.
-That still costs about five times as much as the default search, which
-missed seven more wanted files.
+with typos enabled fell from 7.32 µs to 4.88 µs. That still costs about
+3.3 times as much as the default search. The multi-term query `test util`
+remains the slowest at 23.31 µs.
 
 ### Known misses
 
@@ -178,15 +186,9 @@ missed seven more wanted files.
 - **Separators are literal.** Without typo tolerance, `line-buffer` misses
   `line_buffer.rs` and `flags\mod.rs` misses `flags/mod.rs`. Both engines
   behave this way.
-- **Some highlights are scattered.** For `printer/json`, lipan-match marks
-  `[printe]r/s[r]c[/json].rs`, while nucleo-matcher marks
-  `[printer/]src/[json].rs`. For `umlaut` it takes the last letter from the
-  `.txt` extension.
-- **Ties follow input order.** `core flags mod` puts `flags/mod.rs` third
-  in both engines, behind two deeper `mod.rs` files with the same score.
 - **nucleo-matcher and Unicode.** It misses `Begrænset.js` for `begraenset`
   and `βάρβαροι.js` for `βαρβαροι`, and puts `Straße.xml` sixth for `strasse`.
 
-The sample is small and mostly one Rust project. The author knew how
-lipan-match scores when choosing the queries. Use the counts to find weak
-spots, not to predict accuracy on another collection.
+The 39 hand-checked queries mostly target a single Rust project. The
+author knew how lipan-match scores when choosing them. The larger corpus
+measures timing and consistency, with no hand-labeled accuracy targets.
