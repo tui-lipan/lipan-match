@@ -1,8 +1,9 @@
-//! Type into a larger version of the file comparison. Use --dump to compare
-//! every ranked row and its highlights across builds with the same policy.
+//! Replay typing on the repeated comparison paths or a UTF-8 list from stdin.
+//! Use --dump to compare every ranked row and its highlights across builds.
 use lipan_match::{Matcher, SearchIndex, SearchMatch};
 use std::cmp::Reverse;
 use std::hint::black_box;
+use std::io;
 use std::time::{Duration, Instant};
 
 const QUERIES: [&str; 7] = [
@@ -15,13 +16,17 @@ const QUERIES: [&str; 7] = [
     "汉语.txt",
 ];
 
-fn matcher(key: &str) -> Matcher {
-    Matcher::fuzzy(key).typo_tolerance(true)
-}
+const EXTRA_QUERIES: [&str; 5] = [
+    "mian.go",
+    "package.json",
+    "vite config",
+    "extensoin.ts",
+    "テスト",
+];
 
 // Check the whole ranking against an independent rescan before writing
 // the prepared highlights in rank order for comparison across builds.
-fn dump_rows(index: &mut SearchIndex, key: &str) {
+fn dump_rows(index: &mut SearchIndex, key: &str, matcher: impl Fn(&str) -> Matcher) {
     let mut reference = matcher(key);
     let mut raw = vec![];
     let mut prepared = vec![];
@@ -43,26 +48,40 @@ fn dump_rows(index: &mut SearchIndex, key: &str) {
     }
 }
 
-fn main() {
-    let dump = match std::env::args().nth(1).as_deref() {
-        None => false,
-        Some("--dump") => true,
-        Some(other) => panic!("unknown argument {other}"),
+fn main() -> io::Result<()> {
+    let (mut dump, mut stdin, mut typos) = (false, false, true);
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--dump" => dump = true,
+            "--stdin" => stdin = true,
+            "--defaults" => typos = false,
+            other => panic!("unknown argument {other}"),
+        }
+    }
+    let matcher = |key: &str| Matcher::fuzzy(key).typo_tolerance(typos);
+    let mut queries = QUERIES.to_vec();
+    let mut index = if stdin {
+        let paths = io::stdin().lines().collect::<io::Result<Vec<_>>>()?;
+        if paths.is_empty() {
+            return Err(io::Error::other("expected a UTF-8 path per line"));
+        }
+        queries.extend(EXTRA_QUERIES);
+        SearchIndex::new(paths)
+    } else {
+        SearchIndex::new((0..36).flat_map(|i| {
+            include_str!("../paths.txt")
+                .lines()
+                .map(move |path| format!("repo-{i}/{path}"))
+        }))
     };
-    let paths = (0..36).flat_map(|i| {
-        include_str!("../paths.txt")
-            .lines()
-            .map(move |path| format!("repo-{i}/{path}"))
-    });
-    let mut index = SearchIndex::new(paths);
-    for query in QUERIES {
+    for query in queries {
         let keys: Vec<_> = query
             .char_indices()
             .map(|(i, c)| &query[..i + c.len_utf8()])
             .collect();
         if dump {
             for key in keys {
-                dump_rows(&mut index, key);
+                dump_rows(&mut index, key, matcher);
             }
             continue;
         }
@@ -82,4 +101,5 @@ fn main() {
         samples.sort_unstable();
         println!("{query}\t{:?}", samples[samples.len() / 2]);
     }
+    Ok(())
 }

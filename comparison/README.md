@@ -78,3 +78,27 @@ The second command checks every prefix against a raw rescan and writes
 the query, source index, score and original highlight offsets in rank order.
 For an optimization, save this output before and after the change and use
 `cmp` to check that both builds return identical results.
+
+## Typing across six repositories
+
+[diverse.py](diverse.py) reads the Git trees of Deno, Go, Hugo, ripgrep,
+Vite and VS Code at the [revisions above](#paths). It prefixes every file
+with its repository name, sorts the paths and checks the SHA-256 digest
+before writing them. The 59,553 paths contain 39,758 distinct filenames.
+The script needs Python 3 and access to the public GitHub API. It fetches
+only tree metadata. Save the list once and reuse it across builds.
+
+```sh
+cargo build --release --locked --example typos
+python3 diverse.py > target/diverse.txt
+target/release/examples/typos --stdin < target/diverse.txt
+target/release/examples/typos --stdin --defaults < target/diverse.txt
+target/release/examples/typos --stdin --dump < target/diverse.txt > target/ranked.tsv
+```
+
+With `--stdin`, the example accepts one UTF-8 path per line and adds five
+typing sequences to the original seven. These cover a Go filename, a
+package manifest, a multi-term Vite search, a TypeScript filename and
+Japanese text. Use `--defaults` to disable typo tolerance. Both modes
+support `--dump`. Timings exclude loading paths, index construction and
+verification. The original comparison and CI require no corpus download.
