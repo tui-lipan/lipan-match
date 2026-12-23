@@ -1,15 +1,18 @@
 //! Immutable field preparation and a one-query incremental search cache.
 
+pub(super) mod positions;
+
 use std::cmp::Reverse;
 use std::sync::Arc;
 
 use super::{Kind, Matcher, Scratch, Term, contiguous, fuzzy};
 
-/// A field indexed once for repeated queries. Clones share both the original
-/// UTF-8 string and (for non-ASCII text) its folded representation.
+/// A field indexed once for repeated queries. Clones share the original
+/// UTF-8 string and any folded Unicode data or ASCII position masks.
 #[derive(Clone, Debug)]
 pub struct PreparedText {
     text: Arc<str>,
+    positions: Option<Arc<positions::Positions>>,
     mask: u64,
     basename: usize,
     folded: Option<Arc<Scratch>>,
@@ -39,7 +42,15 @@ impl PreparedText {
             Some(data) => <char as fuzzy::Unit>::basename(&data.chars),
             None => <u8 as fuzzy::Unit>::basename(text.as_bytes()),
         };
+        // Short labels are cheaper to scan. Keep the 128-byte position
+        // table out of fields that cannot use it, and share it on clone.
+        let positions = if folded.is_none() && (32..=positions::WIDTH).contains(&text.len()) {
+            Some(Arc::new(positions::Positions::new(text.as_bytes())))
+        } else {
+            None
+        };
         Self {
+            positions,
             text,
             mask,
             basename,
@@ -205,6 +216,11 @@ impl Matcher {
         if field.folded.is_none() {
             if self.required & !field.mask != 0 {
                 return None;
+            }
+            if self.use_positions
+                && let Some(positions) = &field.positions
+            {
+                return positions.rank(self, field, scratch);
             }
             if let Some(term) = self.ascii_fuzzy() {
                 return fuzzy::scan_prepared(

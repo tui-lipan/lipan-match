@@ -93,6 +93,7 @@ pub(super) fn corrected_name<T: Unit>(
     ignore_case: bool,
     score: u32,
     hit_start: u32,
+    basename: Option<usize>,
 ) -> Option<(u32, Range<u32>)> {
     // Stay below a literal run (30 per character). Prefer a full filename
     // to its stem, with or without the leading dot of a hidden file.
@@ -101,7 +102,7 @@ pub(super) fn corrected_name<T: Unit>(
     if score >= full || hay.len() > MAX_PATH_LEN {
         return None;
     }
-    let base = T::basename(hay);
+    let base = basename.unwrap_or_else(|| T::basename(hay));
     for start in [base, base + 1] {
         let end = start + needle.len();
         let name = hay.get(start..end)?;
@@ -294,5 +295,66 @@ mod tests {
                 .indices("search", &mut vec![])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn fragment_search_preserves_earliest_match_and_window_boundaries() {
+        let mut raw = vec![];
+        let mut prepared_hits = vec![];
+        // A later edit must not conceal an earlier deletion or swap.
+        for (query, text, expected) in [
+            ("exte", "etxe_extz", [0, 1, 2, 3].as_slice()),
+            ("exte", "xte_extz", &[0, 1, 2]),
+            ("exte", "ete_extz", &[0, 1, 2]),
+            ("exte", "qz_etxe_extz", &[3, 4, 5, 6]),
+            ("abcd", "xbcd_abcx", &[0, 1, 2, 3]),
+            ("abcd", "bcd_abcx", &[0, 1, 2]),
+            ("abcd", "acbd_abcx", &[0, 1, 2, 3]),
+            ("serach", "xerach_seracx", &[0, 1, 2, 3, 4, 5]),
+            ("serach", "search_seracx", &[0, 1, 2, 3, 4, 5]),
+            ("serach", "erach_seracx", &[0, 1, 2, 3, 4]),
+            ("exte", "étxe_extz", &[0, 1, 2, 3]),
+            ("café", "xafé_cafx", &[0, 1, 2, 3]),
+            ("café", "cfé_cafx", &[0, 1, 2]),
+        ] {
+            let mut matcher = fuzzy(query).typo_tolerance(true);
+            let score = matcher.indices(text, &mut raw).unwrap();
+            assert_eq!(raw, expected, "raw {query} in {text}");
+            let field = crate::PreparedText::new(text);
+            assert_eq!(
+                matcher.indices_prepared(&field, &mut prepared_hits),
+                Some(score),
+                "prepared score {query} in {text}"
+            );
+            assert_eq!(prepared_hits, expected, "prepared {query} in {text}");
+            assert_eq!(
+                matcher.score_prepared(&field, &mut prepared_hits),
+                Some((score, true))
+            );
+        }
+
+        // Cross the threshold where the fragment prefilter turns off.
+        for (query, hit, width) in [
+            ("exte", "etxe", 4usize),
+            ("exte", "ete", 3),
+            ("serach", "search", 6),
+            ("strasse", "strase", 6),
+        ] {
+            for offset in super::MAX_PATH_LEN - 8..=super::MAX_PATH_LEN + 2 {
+                let mut text = "q".repeat(offset);
+                text.push_str(hit);
+                text.push_str("qqqq");
+                let mut matcher = fuzzy(query).typo_tolerance(true);
+                let score = matcher.indices(&text, &mut raw).unwrap();
+                let expected: Vec<u32> = (offset as u32..(offset + width) as u32).collect();
+                assert_eq!(raw, expected, "{query}/{hit} at {offset}");
+                let field = crate::PreparedText::new(text);
+                assert_eq!(
+                    matcher.indices_prepared(&field, &mut prepared_hits),
+                    Some(score)
+                );
+                assert_eq!(prepared_hits, expected);
+            }
+        }
     }
 }

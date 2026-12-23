@@ -102,6 +102,9 @@ fn prepared_and_raw_fields_have_identical_scores_and_highlights() {
                 1 => 1024,
                 2 => 65,
                 3 => 64,
+                4 => 127,
+                5 => 128,
+                6 => 129,
                 _ => r.int(64),
             };
             let x = r.text(len, &alpha);
@@ -138,13 +141,21 @@ fn prepared_and_raw_fields_have_identical_scores_and_highlights() {
 fn typo_matching_agrees_with_enumerating_single_edits() {
     let mut hits = vec![];
     let max_field = if cfg!(debug_assertions) { 6 } else { 10 };
-    let fields = (0..=max_field).flat_map(generate).collect::<Vec<_>>();
+    // Padding with a non-query byte exercises the ASCII position masks.
+    let fields = (0..=max_field)
+        .flat_map(generate)
+        .flat_map(|x| [PreparedText::new(format!("{x:_<32}")), PreparedText::new(x)])
+        .collect::<Vec<_>>();
+    let mut scratch = vec![];
     for query in (1..=7).flat_map(generate) {
         let mut m = Matcher::fuzzy(&query).typo_tolerance(true);
-        for x in &fields {
+        for field in &fields {
+            let x = field.as_str();
+            let raw = m.indices(x, &mut hits);
+            assert_eq!(expected(&query, x), raw.is_some(), "q={query:?}, x={x:?}");
             assert_eq!(
-                expected(&query, x),
-                m.indices(x, &mut hits).is_some(),
+                raw.map(|score| (score, contiguous(x, &hits))),
+                m.score_prepared(field, &mut scratch),
                 "q={query:?}, x={x:?}"
             );
         }
@@ -272,5 +283,48 @@ fn incremental_ranking_agrees_with_rebuilding_from_raw_fields() {
             .map(|m| (std::cmp::Reverse(m.score), m.index))
             .collect();
         assert_eq!(expected, actual, "q={query:?}");
+    }
+}
+
+#[test]
+fn prepared_scores_at_word_and_mask_boundaries() {
+    let mut hits = vec![];
+    let mut scratch = vec![];
+    for len in [7, 8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+        let path = format!("{}abc/Def", "_".repeat(len - 7));
+        let field = PreparedText::new(path.as_str());
+        for q in [
+            "abc def", "abc/def", "abc dfe", "abc xdef", "abc defx", "abc df", "abcd", "f", "dF",
+            "def abc", "def def", "\0",
+        ] {
+            for typo in [false, true] {
+                validate(
+                    &path,
+                    q,
+                    Matcher::fuzzy(q).typo_tolerance(typo),
+                    &field,
+                    &mut hits,
+                    &mut scratch,
+                );
+            }
+        }
+    }
+    let path = format!("{}aBcDeFgHiJkLmNoPq", "x".repeat(111));
+    let field = PreparedText::new(path.as_str());
+    for q in [
+        "bcdefghijklmnopq",
+        "abcdefghijklmnopq",
+        "bcdefghijklmonpq",
+        "abcdefgopq",
+        "bdfhjlnp",
+    ] {
+        validate(
+            &path,
+            q,
+            Matcher::fuzzy(q).typo_tolerance(true),
+            &field,
+            &mut hits,
+            &mut scratch,
+        );
     }
 }

@@ -69,8 +69,8 @@ shows what lipan-match, Nucleo, Skim, Frizbee, sublime_fuzzy, fzf and fzy
 find, miss and highlight.
 
 **Typing into a fixed list.** Over 8,192 paths, typing `search` one letter
-at a time took **0.89 ms** with a warm index and **1.49 ms** with six full
-rescans. Preparing the index took another 0.27 ms. Try the
+at a time took **0.85 ms** with a warm index and **1.41 ms** with six full
+rescans. Preparing the index took another 0.29 ms. Try the
 [standalone benchmark](https://github.com/tui-lipan/lipan-match/blob/main/BENCHMARKS.md) with your own paths.
 
 ## Highlight the original text
@@ -93,6 +93,9 @@ assert!(hits.is_empty());
 
 When you already own the collection and its ordering, prepare each field
 with `PreparedText::new` and call `indices_prepared` to reuse its folded text.
+For ranking, `score_prepared` uses cached character positions on ASCII labels
+of 32–128 bytes for case-insensitive fuzzy terms up to 16 bytes. Each such
+label uses 128 bytes of masks plus shared allocation overhead.
 Compare scores within the same query.
 
 ## Search paths

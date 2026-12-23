@@ -220,7 +220,7 @@ impl Term {
                 }
                 let score = ordinary.or_else(|| typo::find(hay, needle, self.ignore_case, hits))?;
                 if let Some((score, span)) =
-                    typo::corrected_name(hay, needle, self.ignore_case, score, hits[base])
+                    typo::corrected_name(hay, needle, self.ignore_case, score, hits[base], None)
                 {
                     hits.truncate(base);
                     hits.extend(span);
@@ -258,6 +258,7 @@ impl Term {
 pub struct Matcher {
     terms: Vec<Term>,
     required: u64,
+    use_positions: bool,
     scratch: Scratch,
 }
 
@@ -304,6 +305,7 @@ impl Matcher {
             start = end + 1;
         }
         Self {
+            use_positions: index::positions::supports(&terms),
             required: index::required(&terms),
             terms,
             scratch: Scratch::default(),

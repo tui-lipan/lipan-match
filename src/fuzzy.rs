@@ -312,7 +312,7 @@ fn long_substring<T: Unit>(
 }
 
 #[inline]
-fn word_start<T: Unit>(hay: &[T], i: usize, initials: &[u64]) -> bool {
+pub(super) fn word_start<T: Unit>(hay: &[T], i: usize, initials: &[u64]) -> bool {
     if i == 0
         || (!initials.is_empty()
             && initials
@@ -388,7 +388,7 @@ pub(super) fn scan_prepared<T: Unit>(
     let count = u32::try_from(needle.len()).ok()?;
     // Keep length a tie-breaker within comparable alignments. Bucketing
     // limits the penalty for deeply nested paths and verbose descriptions.
-    let compact = 6u32.saturating_sub((slack + 1).ilog2());
+    let compact = compact_bonus(slack);
     let offset = end - needle.len();
     let run = if start == offset {
         Some(start)
@@ -427,10 +427,7 @@ pub(super) fn scan_prepared<T: Unit>(
         if let Some(hits) = hits {
             hits.extend(last - count..last);
         }
-        return Some((
-            count.saturating_mul(30).saturating_add(bonus + compact),
-            count >= 2,
-        ));
+        return Some((run_score(count, bonus + compact), count >= 2));
     }
 
     // Work back from the earliest completion to close gaps. A second,
@@ -464,47 +461,31 @@ pub(super) fn scan_prepared<T: Unit>(
                 prev.rfind(&hay[..cursor - 1], ignore_case)?
             };
         }
-        let bonus = if next != hay.len() && next == i + 1 {
-            12
-        } else {
-            let mut is_start = word_start(hay, i, initials);
-            if next > i + 1 && !is_start {
-                // Keep a run on the left intact before seeking a later initial.
-                // A repeated letter in the gap can otherwise split a word.
-                if k > 0 && cursor + 1 == i {
-                    // Already adjacent on the left; `is_start` remains false.
-                } else if k > 0 && n.matches(hay[cursor + 1], ignore_case) {
-                    i = cursor + 1;
-                    is_start = word_start(hay, i, initials);
-                } else {
-                    // Bound alternate placements even on long log lines.
-                    // `rfind` already proved `n` does not appear in `i + 1..search_from`.
-                    let limit = next.min(i + 24);
-                    let mut j = search_from.max(i + 1);
-                    while j < limit {
-                        let Some(step) = n.find(&hay[j..limit], ignore_case) else {
-                            break;
-                        };
-                        j += step;
-                        if word_start(hay, j, initials) {
-                            i = j;
-                            is_start = true;
-                            break;
-                        }
-                        j += 1;
+        let mut initial = word_start(hay, i, initials);
+        if next > i + 1 && !initial {
+            // Keep a run on the left intact before seeking a later initial.
+            if k > 0 && n.matches(hay[cursor + 1], ignore_case) {
+                i = cursor + 1;
+                initial = word_start(hay, i, initials);
+            } else {
+                // The reverse search already ruled out i + 1..search_from.
+                let limit = next.min(i + LOOKAHEAD);
+                let mut j = search_from.max(i + 1);
+                while j < limit {
+                    let Some(step) = n.find(&hay[j..limit], ignore_case) else {
+                        break;
+                    };
+                    j += step;
+                    if word_start(hay, j, initials) {
+                        i = j;
+                        initial = true;
+                        break;
                     }
+                    j += 1;
                 }
             }
-            if next != hay.len() && next == i + 1 {
-                12
-            } else if is_start {
-                8
-            } else {
-                0
-            }
-        };
-        let gap = if next == hay.len() { 0 } else { next - i - 1 };
-        score = score.saturating_add(17 + bonus - gap.min(7) as u32);
+        }
+        score = score.saturating_add(gap_score(i, next, hay.len(), initial));
         if let Some(out) = &mut hits {
             out.push(i as u32);
         }
@@ -514,17 +495,53 @@ pub(super) fn scan_prepared<T: Unit>(
     if let Some(out) = hits {
         out[base..].reverse();
     }
-    let position = if next >= basename {
-        6 + 4u32.saturating_sub((next - basename) as u32)
+    Some((
+        score.saturating_add(position_bonus(next, basename) + compact),
+        false,
+    ))
+}
+
+// The byte scanner and the prepared position masks share ranking weights.
+pub(super) const LOOKAHEAD: usize = 24;
+pub(super) const WHOLE_WORD: u32 = 14 + 7 + 4;
+
+pub(super) fn compact_bonus(slack: usize) -> u32 {
+    6u32.saturating_sub((slack + 1).ilog2())
+}
+
+pub(super) fn run_score(count: u32, bonus: u32) -> u32 {
+    count.saturating_mul(30).saturating_add(bonus)
+}
+
+pub(super) fn gap_score(i: usize, next: usize, len: usize, initial: bool) -> u32 {
+    let gap = if next == len { 0 } else { next - i - 1 };
+    let bonus = if next != len && gap == 0 {
+        12
+    } else if initial {
+        8
     } else {
         0
     };
-    Some((score.saturating_add(position + compact), false))
+    17 + bonus - gap.min(7) as u32
+}
+
+pub(super) fn position_bonus(first: usize, basename: usize) -> u32 {
+    if first >= basename {
+        6 + 4u32.saturating_sub((first - basename) as u32)
+    } else {
+        0
+    }
 }
 
 // Prefer whole words to prefixes and prefixes to interior substrings.
 // A run reaching the filename beats one confined to a parent directory.
-fn run_quality<T: Unit>(hay: &[T], i: usize, end: usize, basename: usize, initials: &[u64]) -> u32 {
+pub(super) fn run_quality<T: Unit>(
+    hay: &[T],
+    i: usize,
+    end: usize,
+    basename: usize,
+    initials: &[u64],
+) -> u32 {
     let path = 14 * u32::from(end >= basename);
     if !word_start(hay, i, initials) {
         return path;
@@ -545,7 +562,6 @@ fn best_run<T: Unit>(
     let quality = |i: usize| run_quality(hay, i, i + needle.len(), basename, initials);
     let mut best = (first, quality(first));
     // A whole word in the filename is the highest remaining tier.
-    const WHOLE_WORD: u32 = 14 + 7 + 4;
     if best.1 >= WHOLE_WORD {
         return best;
     }
