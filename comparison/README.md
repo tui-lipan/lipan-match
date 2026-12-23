@@ -61,3 +61,20 @@ compiling the query, scoring all 234 paths and sorting, but not
 highlighting. The engines take turns for 31 rounds of ten passes in each of
 five processes, and the table shows the median of the five process medians.
 [timings.md](timings.md) records one run.
+
+## Typing with typo tolerance
+
+The [typos example](examples/typos.rs) places the 234 paths under 36
+different repository prefixes. It types seven queries one character at a
+time into a warm `SearchIndex`. Each time is the median of 31 complete
+sequences for that query, including query compilation, scoring and sorting.
+
+```sh
+cargo run --release --locked --example typos
+cargo run --release --locked --example typos -- --dump > /tmp/typos.tsv
+```
+
+The second command checks every prefix against a raw rescan and writes
+the query, source index, score and original highlight offsets in rank order.
+For an optimization, save this output before and after the change and use
+`cmp` to check that both builds return identical results.
