@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::fuzzy::{MAX_PATH_LEN, Unit};
+use crate::fuzzy::{MAX_PATH_LEN, Unit, substring};
 
 pub(super) const LENGTHS: std::ops::RangeInclusive<usize> = 4..=64;
 
@@ -18,8 +18,21 @@ pub(super) fn find<T: Unit>(
 ) -> Option<u32> {
     let len = needle.len();
     debug_assert!(LENGTHS.contains(&len));
+    let last = hay.len().checked_sub(len - 1)?;
+    // A one-character gap prevents a swap from touching both fragments.
+    // One of them must survive verbatim. Bound the probe so an early hit
+    // in a long document never requires searching to the end first.
+    let left = ((len - 1) / 2).min(4);
+    let right = (len - 1 - left).min(4);
+    let suffix = len - right;
+    if hay.len() <= MAX_PATH_LEN
+        && substring(&hay[..last + left], &needle[..left], ignore_case).is_none()
+        && substring(&hay[suffix - 1..], &needle[suffix..], ignore_case).is_none()
+    {
+        return None;
+    }
     let equals = |a: &[T], b: &[T]| a.iter().zip(b).all(|(&x, &y)| x.folded(ignore_case) == y);
-    for start in 0..=hay.len().checked_sub(len - 1)? {
+    for start in 0..=last {
         let field = &hay[start..];
         // If the first letter differs, the second query letter must
         // stay in place (substitution) or move up (swap or deletion).

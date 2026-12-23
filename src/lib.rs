@@ -71,6 +71,7 @@ struct Term {
     ignore_case: bool,
     normalize: bool,
     typo: bool,
+    needs_unicode: bool,
     mask: u64,
 }
 
@@ -151,6 +152,7 @@ impl Term {
             ignore_case,
             normalize,
             typo: false,
+            needs_unicode: false,
         })
     }
 
@@ -178,10 +180,11 @@ impl Term {
             if !self.ascii() {
                 return None;
             }
-            self.measure(field.as_bytes(), self.text.as_bytes(), hits, &[])?
+            self.measure(field.as_bytes(), self.text.as_bytes(), hits, &[], false)?
         } else {
             scratch.prepare(field, self);
-            let score = self.measure(&scratch.chars, &self.chars, hits, &scratch.initials)?;
+            let score =
+                self.measure(&scratch.chars, &self.chars, hits, &scratch.initials, false)?;
             scratch.remap(&mut hits[old_len..]);
             score
         };
@@ -199,13 +202,19 @@ impl Term {
         needle: &[T],
         hits: &mut Vec<u32>,
         initials: &[u64],
+        missing: bool,
     ) -> Option<u32> {
         let start = match self.kind {
             Kind::Fuzzy => {
                 let base = hits.len();
-                let ordinary =
+                // A missing character rules out a subsequence but an edit
+                // can still remove or replace that character.
+                let ordinary = if missing {
+                    None
+                } else {
                     fuzzy::scan_prepared(hay, needle, self.ignore_case, Some(hits), None, initials)
-                        .map(|pair| pair.0);
+                        .map(|pair| pair.0)
+                };
                 if !self.typo {
                     return ordinary;
                 }
@@ -316,6 +325,11 @@ impl Matcher {
                 && term.kind == Kind::Fuzzy
                 && !term.negative
                 && typo::LENGTHS.contains(&term.chars.len());
+            // One edit can account for at most one non-ASCII scalar in
+            // an ASCII field, even when their character masks collide.
+            term.needs_unicode = term.typo
+                && !term.ascii()
+                && term.chars.iter().filter(|c| !c.is_ascii()).nth(1).is_some();
         }
         self.required = index::required(&self.terms);
         self

@@ -76,6 +76,9 @@ impl Term {
         if self.negative || field.folded.is_some() && !self.can_use_folded() {
             return true;
         }
+        if self.needs_unicode && field.folded.is_none() {
+            return false;
+        }
         let missing = self.mask & !field.mask;
         missing == 0 || self.typo && missing.is_power_of_two()
     }
@@ -142,7 +145,13 @@ impl Matcher {
                     )?
                     .0
                 } else {
-                    term.measure(&folded.chars, &term.chars, hits, &folded.initials)?
+                    term.measure(
+                        &folded.chars,
+                        &term.chars,
+                        hits,
+                        &folded.initials,
+                        term.mask & !field.mask != 0,
+                    )?
                 };
                 folded.remap(hits);
                 hits.dedup();
@@ -151,6 +160,21 @@ impl Matcher {
         } else {
             if self.required & !field.mask != 0 {
                 return None;
+            }
+            if let [term] = self.terms.as_slice()
+                && term.typo
+                && term.ascii()
+            {
+                if !term.may_match(field) {
+                    return None;
+                }
+                return term.measure(
+                    field.text.as_bytes(),
+                    term.text.as_bytes(),
+                    hits,
+                    &[],
+                    term.mask & !field.mask != 0,
+                );
             }
             if let Some(term) = self.ascii_fuzzy() {
                 return fuzzy::scan_prepared(

@@ -152,6 +152,40 @@ fn typo_matching_agrees_with_enumerating_single_edits() {
 }
 
 #[test]
+fn edit_filters_keep_both_sides_of_the_query_and_folded_offsets() {
+    let mut hits = vec![];
+    let mut prepared = vec![];
+    // Edits can touch either fragment, cross the middle or shift the
+    // intact suffix one position left, including in a minimal field.
+    for (query, text, matched) in [
+        ("xbcd", "bcd", true),
+        ("abcx", "abc", true),
+        ("abdc", "abcd", true),
+        ("abcedfgh", "abcdefgh", true),
+        ("xtrasse", "Straße", true),
+        ("strasxe", "Straße", true),
+        ("漢earch", "search", true),
+        ("漢漢arch", "search", false),
+        ("漢漢arch", "漢earch", true),
+    ] {
+        let matcher = || Matcher::fuzzy(query).typo_tolerance(true);
+        assert_eq!(
+            matcher().indices(text, &mut hits).is_some(),
+            matched,
+            "{query}"
+        );
+        validate(
+            text,
+            query,
+            matcher(),
+            &PreparedText::new(text),
+            &mut hits,
+            &mut prepared,
+        );
+    }
+}
+
+#[test]
 fn typo_prefixes_preserve_scores_order_and_original_highlights() {
     let fields = [
         "search.rs",
