@@ -74,11 +74,12 @@ fn is_swap<T: Unit>(field: &[T], needle: &[T], i: usize, ignore_case: bool) -> b
 
 // Only revisit matching fields. A parent directory may have supplied a
 // scattered subsequence or an earlier edit before the filename was seen.
-pub(super) fn swapped_name<T: Unit>(
+pub(super) fn corrected_name<T: Unit>(
     hay: &[T],
     needle: &[T],
     ignore_case: bool,
     score: u32,
+    hit_start: u32,
 ) -> Option<(u32, Range<u32>)> {
     // Stay below a literal run (30 per character). Prefer a full filename
     // to its stem, with or without the leading dot of a hidden file.
@@ -100,8 +101,20 @@ pub(super) fn swapped_name<T: Unit>(
             _ => continue,
         };
         let mismatch = first_mismatch(name, needle, ignore_case);
+        let span = u32::try_from(start).ok()?..u32::try_from(end).ok()?;
         if better > score && is_swap(name, needle, mismatch, ignore_case) {
-            return Some((better, u32::try_from(start).ok()?..u32::try_from(end).ok()?));
+            return Some((better, span));
+        }
+        // A substitution can explain a match that started in a parent
+        // directory. Prefer the whole name for display without raising
+        // the score of a substitution above an ordinary subsequence.
+        if (hit_start as usize) < base
+            && name[mismatch + 1..]
+                .iter()
+                .zip(&needle[mismatch + 1..])
+                .all(|(&x, &y)| x.folded(ignore_case) == y)
+        {
+            return Some((score, span));
         }
     }
     None
@@ -226,6 +239,18 @@ mod tests {
         let mut matcher = fuzzy("serch").typo_tolerance(true);
         assert!(matcher.indices("search", &mut hits).is_some());
         assert_eq!(hits, [0, 1, 3, 4, 5]);
+    }
+
+    #[test]
+    fn substitutions_preserve_literal_runs_and_subsequences_inside_the_filename() {
+        let mut hits = vec![];
+        let mut tolerant = fuzzy("tesx").typo_tolerance(true);
+        for path in ["tesx/test.txt", "root/test.txt"] {
+            let mut expected = vec![];
+            let score = fuzzy("tesx").indices(path, &mut expected).unwrap();
+            assert_eq!(tolerant.indices(path, &mut hits), Some(score));
+            assert_eq!(hits, expected);
+        }
     }
 
     #[test]

@@ -279,7 +279,7 @@ pub(super) fn scan_prepared<T: Unit>(
     {
         end = basename + local_end;
     }
-    let mut cursor = end;
+    let mut cursor = end - 1;
     let mut next = hay.len();
     let mut score = 0u32;
     u32::try_from(hay.len()).ok()?;
@@ -287,23 +287,30 @@ pub(super) fn scan_prepared<T: Unit>(
         out.reserve(needle.len());
         out.len()
     });
-    for &n in needle.iter().rev() {
-        cursor = hay[..cursor]
-            .iter()
-            .rposition(|&c| c.folded(ignore_case) == n)?;
+    for (k, &n) in needle.iter().enumerate().rev() {
         let mut i = cursor;
-        // Bound alternate placements to a small neighbourhood even for
-        // repeated letters and arbitrarily long log lines.
+        if k > 0 {
+            cursor = hay[..cursor]
+                .iter()
+                .rposition(|&c| c.folded(ignore_case) == needle[k - 1])?;
+        }
         if next > i + 1 && !word_start(hay, i, initials) {
-            let limit = next.min(i + 24);
-            let mut j = i + 1;
-            while let Some(step) = n.find(&hay[j..limit], ignore_case) {
-                j += step;
-                if word_start(hay, j, initials) {
-                    i = j;
-                    break;
+            // Keep a run on the left intact before seeking a later initial.
+            // A repeated letter in the gap can otherwise split a word.
+            if k > 0 && hay[cursor + 1].folded(ignore_case) == n {
+                i = cursor + 1;
+            } else {
+                // Bound alternate placements even on long log lines.
+                let limit = next.min(i + 24);
+                let mut j = i + 1;
+                while let Some(step) = n.find(&hay[j..limit], ignore_case) {
+                    j += step;
+                    if word_start(hay, j, initials) {
+                        i = j;
+                        break;
+                    }
+                    j += 1;
                 }
-                j += 1;
             }
         }
         let gap = if next == hay.len() { 0 } else { next - i - 1 };

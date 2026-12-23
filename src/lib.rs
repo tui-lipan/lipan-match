@@ -210,12 +210,12 @@ impl Term {
                     return ordinary;
                 }
                 let score = ordinary.or_else(|| typo::find(hay, needle, self.ignore_case, hits))?;
-                if let Some((better, span)) =
-                    typo::swapped_name(hay, needle, self.ignore_case, score)
+                if let Some((score, span)) =
+                    typo::corrected_name(hay, needle, self.ignore_case, score, hits[base])
                 {
                     hits.truncate(base);
                     hits.extend(span);
-                    return Some(better);
+                    return Some(score);
                 }
                 return Some(score);
             }
@@ -306,8 +306,9 @@ impl Matcher {
     /// Off by default. A contiguous span can match after a substitution,
     /// an adjacent transposition or removing one extra query letter.
     /// A transposed filename or stem can outrank scattered matches but
-    /// always scores below a literal run. Each space-separated term has
-    /// its own one-edit budget.
+    /// always scores below a literal run. A single substitution can also
+    /// highlight the filename or stem instead of scattered path components.
+    /// Each space-separated term has its own one-edit budget.
     #[must_use]
     pub fn typo_tolerance(mut self, enabled: bool) -> Self {
         for term in &mut self.terms {
@@ -526,6 +527,48 @@ mod tests {
                 .iter()
                 .sum();
             assert_eq!(score, sum + bonus, "{text}");
+        }
+    }
+
+    #[test]
+    fn path_highlights_keep_runs_together_on_raw_and_prepared_fields() {
+        for (query, path, typos, expected) in [
+            (
+                "printer/json",
+                "printer/src/json.rs",
+                false,
+                (0..7).chain(11..16).collect(),
+            ),
+            (
+                "umlaut",
+                "üm laut汉语/汉语.txt",
+                false,
+                vec![0, 1, 3, 4, 5, 6],
+            ),
+            (
+                "umlaut",
+                "u\u{308}m laut汉语/汉语.txt",
+                true,
+                vec![0, 2, 4, 5, 6, 7],
+            ),
+            (
+                "escepe",
+                "crates/cli/src/escape.rs",
+                true,
+                (15..21).collect(),
+            ),
+            ("strasxe", "strasx/Straße.rs", true, (7..13).collect()),
+        ] {
+            let field = super::PreparedText::new(path);
+            let mut matcher = Matcher::fuzzy(query).typo_tolerance(typos);
+            let mut hits = vec![];
+            let score = matcher.indices(path, &mut hits).unwrap();
+            assert_eq!(hits, expected, "{query} in {path}");
+            assert_eq!(matcher.indices_prepared(&field, &mut hits), Some(score));
+            assert_eq!(hits, expected, "{query} in {path}");
+            let measured = Some((score, super::contiguous(path, &expected)));
+            assert_eq!(matcher.score(path, &mut hits), measured);
+            assert_eq!(matcher.score_prepared(&field, &mut hits), measured);
         }
     }
 
