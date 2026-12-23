@@ -11,6 +11,9 @@ pub(super) trait Unit: Copy + Eq + Into<char> {
             .map_or(0, |i| i + 1)
     }
     fn folded(self, ignore_case: bool) -> Self;
+    fn matches(self, c: Self, ignore_case: bool) -> bool {
+        c.folded(ignore_case) == self
+    }
     fn alphanumeric(self) -> bool {
         self.into().is_alphanumeric()
     }
@@ -20,7 +23,32 @@ pub(super) trait Unit: Copy + Eq + Into<char> {
     fn upper(self) -> bool {
         self.into().is_uppercase()
     }
+    fn is_word_start(prev: Self, cur: Self) -> bool {
+        !prev.alphanumeric() || (prev.lower() && cur.upper())
+    }
     fn find(self, hay: &[Self], ignore_case: bool) -> Option<usize>;
+    fn rfind(self, hay: &[Self], ignore_case: bool) -> Option<usize> {
+        hay.iter().rposition(|&c| c.folded(ignore_case) == self)
+    }
+    fn find_substring(hay: &[Self], needle: &[Self], ignore_case: bool) -> Option<usize> {
+        let Some((&first, rest)) = needle.split_first() else {
+            return Some(0);
+        };
+        let last = hay.len().checked_sub(needle.len())?;
+        let mut start = 0;
+        while start <= last {
+            start += first.find(&hay[start..=last], ignore_case)?;
+            if rest
+                .iter()
+                .zip(&hay[start + 1..])
+                .all(|(&n, &c)| n.matches(c, ignore_case))
+            {
+                return Some(start);
+            }
+            start += 1;
+        }
+        None
+    }
 }
 
 impl Unit for char {
@@ -33,16 +61,72 @@ impl Unit for char {
     }
 }
 
+#[inline(always)]
+fn ascii_case_mask(target: u8, ignore_case: bool) -> u8 {
+    // Only fold when looking for letters. Applying the same bit to
+    // punctuation would e.g. make '@' match '`'.
+    if ignore_case && target.is_ascii_lowercase() {
+        0x20
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
+fn eq_ascii(hay: &[u8], needle: &[u8], ignore_case: bool) -> bool {
+    if !ignore_case {
+        hay == needle
+    } else {
+        hay.iter()
+            .zip(needle)
+            .all(|(&c, &n)| (c | ascii_case_mask(n, true)) == n)
+    }
+}
+
 impl Unit for u8 {
+    #[inline]
+    fn basename(hay: &[Self]) -> usize {
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        const SLASH: u64 = ONES * (b'/' as u64);
+        const BACKSLASH: u64 = ONES * (b'\\' as u64);
+        let (head, blocks) = hay.as_rchunks::<8>();
+        for (i, &block) in blocks.iter().enumerate().rev() {
+            let word = u64::from_be_bytes(block);
+            let a = word ^ SLASH;
+            let b = word ^ BACKSLASH;
+            let zero = (a.wrapping_sub(ONES) & !a | b.wrapping_sub(ONES) & !b) & (ONES << 7);
+            if zero != 0 {
+                return head.len() + i * 8 + 8 - (zero.trailing_zeros() as usize / 8);
+            }
+        }
+        head.iter()
+            .rposition(|&c| matches!(c, b'/' | b'\\'))
+            .map_or(0, |i| i + 1)
+    }
+
+    #[inline(always)]
     fn alphanumeric(self) -> bool {
         self.is_ascii_alphanumeric()
     }
+    #[inline(always)]
     fn lower(self) -> bool {
         self.is_ascii_lowercase()
     }
+    #[inline(always)]
     fn upper(self) -> bool {
         self.is_ascii_uppercase()
     }
+
+    #[inline(always)]
+    fn is_word_start(prev: Self, cur: Self) -> bool {
+        if prev.is_ascii_lowercase() {
+            cur.is_ascii_uppercase()
+        } else {
+            !prev.is_ascii_digit() && !prev.is_ascii_uppercase()
+        }
+    }
+
+    #[inline(always)]
     fn folded(self, ignore_case: bool) -> Self {
         if ignore_case {
             self.to_ascii_lowercase()
@@ -51,15 +135,14 @@ impl Unit for u8 {
         }
     }
 
+    #[inline(always)]
+    fn matches(self, c: Self, ignore_case: bool) -> bool {
+        (c | ascii_case_mask(self, ignore_case)) == self
+    }
+
     #[inline]
     fn find(self, hay: &[Self], ignore_case: bool) -> Option<usize> {
-        // Only fold when looking for letters. Applying the same bit to
-        // punctuation would e.g. make '@' match '`'.
-        let mask = if ignore_case && self.is_ascii_lowercase() {
-            0x20
-        } else {
-            0
-        };
+        let mask = ascii_case_mask(self, ignore_case);
         // A non-short-circuiting reduction over a fixed block lets LLVM
         // vectorize the search. Only the first matching block (or the final
         // tail) needs a precise position. Keep short labels on the fast path.
@@ -74,9 +157,11 @@ impl Unit for u8 {
         }
         let (blocks, tail) = hay[skipped..].as_chunks::<8>();
         const ONES: u64 = 0x0101_0101_0101_0101;
+        let mask_word = ONES * u64::from(mask);
+        let target_word = ONES * u64::from(self);
         for (i, &block) in blocks.iter().enumerate() {
-            let word = u64::from_le_bytes(block) | (ONES * u64::from(mask));
-            let x = word ^ (ONES * u64::from(self));
+            let word = u64::from_le_bytes(block) | mask_word;
+            let x = word ^ target_word;
             // A zero byte borrows from its neighbour, leaving the high bit
             // set. A borrow may affect later lanes but never the first hit.
             let zero = x.wrapping_sub(ONES) & !x & (ONES << 7);
@@ -88,31 +173,108 @@ impl Unit for u8 {
             .position(|&c| c | mask == self)
             .map(|i| skipped + blocks.len() * 8 + i)
     }
+
+    #[inline]
+    fn rfind(self, hay: &[Self], ignore_case: bool) -> Option<usize> {
+        let mask = ascii_case_mask(self, ignore_case);
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        let mask_word = ONES * u64::from(mask);
+        let target_word = ONES * u64::from(self);
+        let (head, blocks) = hay.as_rchunks::<8>();
+        for (i, &block) in blocks.iter().enumerate().rev() {
+            // Reversing byte order places the rightmost byte in the lowest
+            // lane, so cross-byte borrows never affect the first hit from the end.
+            let word = u64::from_be_bytes(block) | mask_word;
+            let x = word ^ target_word;
+            let zero = x.wrapping_sub(ONES) & !x & (ONES << 7);
+            if zero != 0 {
+                return Some(head.len() + i * 8 + 7 - (zero.trailing_zeros() as usize / 8));
+            }
+        }
+        head.iter().rposition(|&c| c | mask == self)
+    }
+
+    #[inline]
+    fn find_substring(hay: &[Self], needle: &[Self], ignore_case: bool) -> Option<usize> {
+        let len = needle.len();
+        if len == 0 {
+            return Some(0);
+        }
+        if len == 1 {
+            return needle[0].find(hay, ignore_case);
+        }
+        let n_starts = hay.len().checked_sub(len - 1)?;
+        let first = needle[0];
+        let last_c = needle[len - 1];
+        let mask0 = ascii_case_mask(first, ignore_case);
+        let mask1 = ascii_case_mask(last_c, ignore_case);
+
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        const LO7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+        let m0 = ONES * u64::from(mask0);
+        let f0 = ONES * u64::from(first);
+        let m1 = ONES * u64::from(mask1);
+        let f1 = ONES * u64::from(last_c);
+
+        let (b0, t0) = hay[..n_starts].as_chunks::<8>();
+        let (b1, t1) = hay[len - 1..len - 1 + n_starts].as_chunks::<8>();
+        for (chunk_idx, (&c0, &c1)) in b0.iter().zip(b1).enumerate() {
+            let x0 = (u64::from_le_bytes(c0) | m0) ^ f0;
+            let x1 = (u64::from_le_bytes(c1) | m1) ^ f1;
+            let x = x0 | x1;
+            let zero = x.wrapping_sub(ONES) & !x & (ONES << 7);
+            if zero != 0 {
+                let base = chunk_idx * 8;
+                if len == 2 {
+                    return Some(base + zero.trailing_zeros() as usize / 8);
+                }
+                // Recompute without cross-byte borrows so every matching lane
+                // in the chunk can be verified cleanly.
+                let mut exact = !((x & LO7).wrapping_add(LO7) | x | LO7);
+                while exact != 0 {
+                    let hit = base + exact.trailing_zeros() as usize / 8;
+                    if eq_ascii(
+                        &hay[hit + 1..hit + len - 1],
+                        &needle[1..len - 1],
+                        ignore_case,
+                    ) {
+                        return Some(hit);
+                    }
+                    exact &= exact - 1;
+                }
+            }
+        }
+        let tail_base = b0.len() * 8;
+        for (i, (&c0, &c1)) in t0.iter().zip(t1).enumerate() {
+            if (c0 | mask0) == first
+                && (c1 | mask1) == last_c
+                && (len == 2
+                    || eq_ascii(
+                        &hay[tail_base + i + 1..tail_base + i + len - 1],
+                        &needle[1..len - 1],
+                        ignore_case,
+                    ))
+            {
+                return Some(tail_base + i);
+            }
+        }
+        None
+    }
 }
 
 /// Find the first contiguous run. The query has already been case folded
 /// when required. For short terms, skip from one possible start to the next.
 pub(super) fn substring<T: Unit>(hay: &[T], needle: &[T], ignore_case: bool) -> Option<usize> {
-    let Some((&first, rest)) = needle.split_first() else {
+    if needle.is_empty() {
         return Some(0);
-    };
-    let last = hay.len().checked_sub(needle.len())?;
+    }
+    if hay.len() < needle.len() {
+        return None;
+    }
     if needle.len() > 32 {
         return long_substring(hay, needle, ignore_case, |_| true);
     }
-    let mut start = 0;
-    while start <= last {
-        start += first.find(&hay[start..=last], ignore_case)?;
-        if rest
-            .iter()
-            .zip(&hay[start + 1..])
-            .all(|(&n, &c)| c.folded(ignore_case) == n)
-        {
-            return Some(start);
-        }
-        start += 1;
-    }
-    None
+    T::find_substring(hay, needle, ignore_case)
 }
 
 // Use Knuth-Morris-Pratt for long terms so a log line full of repeated
@@ -149,16 +311,17 @@ fn long_substring<T: Unit>(
     None
 }
 
+#[inline]
 fn word_start<T: Unit>(hay: &[T], i: usize, initials: &[u64]) -> bool {
     if i == 0
-        || initials
-            .get(i / 64)
-            .is_some_and(|word| word & (1 << (i % 64)) != 0)
+        || (!initials.is_empty()
+            && initials
+                .get(i / 64)
+                .is_some_and(|word| word & (1 << (i % 64)) != 0))
     {
         return true;
     }
-    let prev = hay[i - 1];
-    !prev.alphanumeric() || (prev.lower() && hay[i].upper())
+    T::is_word_start(hay[i - 1], hay[i])
 }
 
 /// Append sorted character offsets for a single term. Reject misses before
@@ -180,7 +343,7 @@ fn first_span<T: Unit>(
     let mut end = start + 1;
     for (i, &n) in rest.iter().enumerate() {
         // Leave at least one character for each remaining query character.
-        if hay[end].folded(ignore_case) != n {
+        if !n.matches(hay[end], ignore_case) {
             end += 1 + n.find(&hay[end + 1..slack + i + 2], ignore_case)?;
         }
         end += 1;
@@ -229,18 +392,20 @@ pub(super) fn scan_prepared<T: Unit>(
     let offset = end - needle.len();
     let run = if start == offset {
         Some(start)
-    } else if hay[slack].folded(ignore_case) == first
-        && word_start(hay, slack, initials)
+    } else if first.matches(hay[slack], ignore_case)
         && hay[slack + 1..]
             .iter()
             .zip(rest)
-            .all(|(&c, &n)| c.folded(ignore_case) == n)
+            .all(|(&c, &n)| n.matches(c, ignore_case))
+        && (offset == slack || word_start(hay, slack, initials))
     {
         // A whole-word suffix (often a file extension) beats a scattered
         // match and cannot be inside a parent directory.
         Some(slack)
-    } else {
+    } else if offset < slack {
         substring(&hay[offset..], needle, ignore_case).map(|i| offset + i)
+    } else {
+        None
     };
     if let Some(i) = run {
         let (i, bonus) = if i == slack {
@@ -281,6 +446,7 @@ pub(super) fn scan_prepared<T: Unit>(
     }
     let mut cursor = end - 1;
     let mut next = hay.len();
+    let mut search_from = 0usize;
     let mut score = 0u32;
     u32::try_from(hay.len()).ok()?;
     let base = hits.as_mut().map_or(0, |out| {
@@ -288,44 +454,62 @@ pub(super) fn scan_prepared<T: Unit>(
         out.len()
     });
     for (k, &n) in needle.iter().enumerate().rev() {
+        let prev_cursor = cursor;
         let mut i = cursor;
         if k > 0 {
-            cursor = hay[..cursor]
-                .iter()
-                .rposition(|&c| c.folded(ignore_case) == needle[k - 1])?;
-        }
-        if next > i + 1 && !word_start(hay, i, initials) {
-            // Keep a run on the left intact before seeking a later initial.
-            // A repeated letter in the gap can otherwise split a word.
-            if k > 0 && hay[cursor + 1].folded(ignore_case) == n {
-                i = cursor + 1;
+            let prev = needle[k - 1];
+            cursor = if prev.matches(hay[cursor - 1], ignore_case) {
+                cursor - 1
             } else {
-                // Bound alternate placements even on long log lines.
-                let limit = next.min(i + 24);
-                let mut j = i + 1;
-                while let Some(step) = n.find(&hay[j..limit], ignore_case) {
-                    j += step;
-                    if word_start(hay, j, initials) {
-                        i = j;
-                        break;
+                prev.rfind(&hay[..cursor - 1], ignore_case)?
+            };
+        }
+        let bonus = if next != hay.len() && next == i + 1 {
+            12
+        } else {
+            let mut is_start = word_start(hay, i, initials);
+            if next > i + 1 && !is_start {
+                // Keep a run on the left intact before seeking a later initial.
+                // A repeated letter in the gap can otherwise split a word.
+                if k > 0 && cursor + 1 == i {
+                    // Already adjacent on the left; `is_start` remains false.
+                } else if k > 0 && n.matches(hay[cursor + 1], ignore_case) {
+                    i = cursor + 1;
+                    is_start = word_start(hay, i, initials);
+                } else {
+                    // Bound alternate placements even on long log lines.
+                    // `rfind` already proved `n` does not appear in `i + 1..search_from`.
+                    let limit = next.min(i + 24);
+                    let mut j = search_from.max(i + 1);
+                    while j < limit {
+                        let Some(step) = n.find(&hay[j..limit], ignore_case) else {
+                            break;
+                        };
+                        j += step;
+                        if word_start(hay, j, initials) {
+                            i = j;
+                            is_start = true;
+                            break;
+                        }
+                        j += 1;
                     }
-                    j += 1;
                 }
             }
-        }
-        let gap = if next == hay.len() { 0 } else { next - i - 1 };
-        let bonus = if next != hay.len() && gap == 0 {
-            12
-        } else if word_start(hay, i, initials) {
-            8
-        } else {
-            0
+            if next != hay.len() && next == i + 1 {
+                12
+            } else if is_start {
+                8
+            } else {
+                0
+            }
         };
+        let gap = if next == hay.len() { 0 } else { next - i - 1 };
         score = score.saturating_add(17 + bonus - gap.min(7) as u32);
         if let Some(out) = &mut hits {
             out.push(i as u32);
         }
         next = i;
+        search_from = prev_cursor;
     }
     if let Some(out) = hits {
         out[base..].reverse();
@@ -365,13 +549,14 @@ fn best_run<T: Unit>(
     if best.1 >= WHOLE_WORD {
         return best;
     }
+    let initial_quality = best.1;
     let offset = first + 1;
-    let mut consider = |i: usize| {
+    let mut consider = |i: usize, stop: u32| {
         let bonus = quality(i);
         if bonus > best.1 {
             best = (i, bonus);
         }
-        bonus >= WHOLE_WORD
+        bonus >= stop
     };
     if let [letter] = needle {
         let mut start = offset;
@@ -380,7 +565,7 @@ fn best_run<T: Unit>(
             // Search the filename first. A single letter may recur in many
             // directories, none of which can improve on a filename hit.
             if let Some(step) = letter.find(&hay[basename..], ignore_case) {
-                if consider(basename + step) {
+                if consider(basename + step, WHOLE_WORD) {
                     return best;
                 }
                 start = basename + step + 1;
@@ -390,20 +575,43 @@ fn best_run<T: Unit>(
         }
         while let Some(step) = letter.find(&hay[start..limit], ignore_case) {
             start += step;
-            if consider(start) {
+            if consider(start, WHOLE_WORD) {
                 break;
             }
             start += 1;
         }
     } else if needle.len() > 32 {
         long_substring(&hay[offset..], needle, ignore_case, |i| {
-            consider(offset + i)
+            consider(offset + i, WHOLE_WORD)
         });
     } else {
+        const DIR_WHOLE_PREFIX: u32 = 7 + 4 + 2;
         let mut start = offset;
-        while let Some(step) = substring(&hay[start..], needle, ignore_case) {
+        let mut limit = hay.len();
+        let mut stop = WHOLE_WORD;
+        let file_start = basename.saturating_sub(needle.len());
+        if offset < file_start {
+            // Search runs that reach the filename first. Any such match
+            // beats every directory-only occurrence (max quality 13 < 14).
+            if let Some(step) = substring(&hay[file_start..], needle, ignore_case) {
+                start = file_start + step;
+                if consider(start, WHOLE_WORD) {
+                    return best;
+                }
+                start += 1;
+            } else {
+                // No run reaches the filename; stop early if we already
+                // matched a whole-word directory prefix (quality 13).
+                if initial_quality >= DIR_WHOLE_PREFIX {
+                    return best;
+                }
+                limit = basename - 1;
+                stop = DIR_WHOLE_PREFIX;
+            }
+        }
+        while let Some(step) = substring(&hay[start..limit], needle, ignore_case) {
             start += step;
-            if consider(start) {
+            if consider(start, stop) {
                 break;
             }
             start += 1;
@@ -510,5 +718,49 @@ mod tests {
         needle.push(b'b');
         assert_eq!(substring(&hay, &needle, true), Some(99_500));
         assert_eq!(substring(&hay, &needle, false), None);
+    }
+
+    #[test]
+    fn swar_rfind_basename_and_substring_match_scalar_across_boundaries() {
+        use super::Unit;
+        for len in 0..=40 {
+            for pos in 0..len {
+                let mut line = vec![b'x'; len];
+                line[pos] = b'A';
+                assert_eq!(b'a'.rfind(&line, true), Some(pos));
+                assert_eq!(b'a'.rfind(&line, false), None);
+                line[pos] = b'/';
+                assert_eq!(u8::basename(&line), pos + 1);
+                line[pos] = b'\\';
+                assert_eq!(u8::basename(&line), pos + 1);
+            }
+            // Test borrow-prone adjacent bytes (`b'b'` next to `b'a'`) in SWAR substring.
+            if len >= 4 {
+                let mut line = vec![b'a'; len];
+                for pos in 0..=len - 4 {
+                    line.fill(b'b');
+                    line[pos..pos + 4].copy_from_slice(b"AbCd");
+                    assert_eq!(substring(&line, b"abcd", true), Some(pos));
+                    assert_eq!(substring(&line, b"abcd", false), None);
+                    assert_eq!(substring(&line, b"ab", true), Some(pos));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn best_run_prefers_filename_and_respects_directory_tiers() {
+        let mut hits = vec![];
+        // Filename hit beats earlier directory prefix match.
+        fuzzy(b"foo/bar/foo_x/foo", b"foo", true, &mut hits).unwrap();
+        assert_eq!(hits, [14, 15, 16]);
+        hits.clear();
+        // Without a filename hit, a later directory whole-word beats an interior hit.
+        fuzzy(b"xfoox/foo/bar/baz", b"foo", true, &mut hits).unwrap();
+        assert_eq!(hits, [6, 7, 8]);
+        hits.clear();
+        // Alternate placement still finds a shifted word start when the next char moved right.
+        fuzzy(b"xaxbA_B", b"ab", true, &mut hits).unwrap();
+        assert_eq!(hits, [4, 6]);
     }
 }
