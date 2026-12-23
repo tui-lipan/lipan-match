@@ -21,6 +21,12 @@ pub(super) fn find<T: Unit>(
     let equals = |a: &[T], b: &[T]| a.iter().zip(b).all(|(&x, &y)| x.folded(ignore_case) == y);
     for start in 0..=hay.len().checked_sub(len - 1)? {
         let field = &hay[start..];
+        // If the first letter differs, the second query letter must
+        // stay in place (substitution) or move up (swap or deletion).
+        let first = field[0].folded(ignore_case);
+        if first != needle[0] && first != needle[1] && field[1].folded(ignore_case) != needle[1] {
+            continue;
+        }
         let mismatch = first_mismatch(field, needle, ignore_case);
         let replacement =
             field.len() >= len && equals(&field[mismatch + 1..], &needle[mismatch + 1..]);

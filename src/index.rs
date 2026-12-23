@@ -31,7 +31,7 @@ impl PreparedText {
             Arc::new(scratch)
         });
         let mask = if let Some(folded) = &folded {
-            folded.chars.iter().fold(0, |mask, &c| mask | bit(c))
+            mask(&folded.chars)
         } else {
             text.bytes().fold(0, |mask, c| mask | bit(char::from(c)))
         };
@@ -53,20 +53,41 @@ impl PreparedText {
     }
 }
 
+pub(super) fn mask(chars: &[char]) -> u64 {
+    chars.iter().fold(0, |mask, &c| mask | bit(c))
+}
+
 pub(super) fn required(terms: &[Term]) -> u64 {
     terms
         .iter()
         .filter(|term| !term.negative && !term.typo)
-        .flat_map(|term| &term.chars)
-        .fold(0, |mask, &c| mask | bit(c))
+        .fold(0, |mask, term| mask | term.mask)
+}
+
+impl Term {
+    fn can_use_folded(&self) -> bool {
+        self.ignore_case && self.normalize && matches!(self.kind, Kind::Fuzzy | Kind::Substring)
+    }
+
+    // A substitution or deletion may remove one required character, a
+    // swap removes none. Collisions and repeated letters can admit extra
+    // candidates. Check each term separately for its own edit budget.
+    fn may_match(&self, field: &PreparedText) -> bool {
+        if self.negative || field.folded.is_some() && !self.can_use_folded() {
+            return true;
+        }
+        let missing = self.mask & !field.mask;
+        missing == 0 || self.typo && missing.is_power_of_two()
+    }
 }
 
 impl Matcher {
     /// Can searching only the previous matches produce the complete result?
     ///
     /// Both searches must use the same fields. Never reuse truncated results.
-    /// A term gaining an accent, changing case policy or introducing a typo
-    /// match can alter which candidates qualify, so fall back to a full scan.
+    /// A new accent, a change in case policy or enabling edits (including
+    /// typing the fourth folded character) can bring back excluded fields.
+    /// Once edits are enabled, extending the term can refine its results.
     pub fn can_refine(&self, previous: &Self) -> bool {
         !previous.terms.is_empty()
             && self.terms.len() >= previous.terms.len()
@@ -75,8 +96,10 @@ impl Matcher {
                     && old.negative == new.negative
                     && old.ignore_case == new.ignore_case
                     && old.normalize == new.normalize
-                    && !old.typo
-                    && !new.typo
+                    // A prefix of a one-edit match needs at most one edit.
+                    // Even a swap across the cut leaves a subsequence.
+                    // Enabling edits (e.g. at length four) needs a full scan.
+                    && (!new.typo || old.typo)
                     && if old.negative || matches!(old.kind, Kind::Exact | Kind::Suffix) {
                         new.chars == old.chars
                     } else {
@@ -102,16 +125,13 @@ impl Matcher {
         // A mask computed after folding cannot reject a raw Unicode query.
         if let Some(folded) = &field.folded {
             if let [term] = self.terms.as_slice()
-                && term.ignore_case
-                && term.normalize
                 && !term.negative
-                && !term.typo
-                && matches!(term.kind, Kind::Fuzzy | Kind::Substring)
+                && term.can_use_folded()
             {
-                if self.required & !field.mask != 0 {
+                if !term.may_match(field) {
                     return None;
                 }
-                let score = if term.kind == Kind::Fuzzy {
+                let score = if term.kind == Kind::Fuzzy && !term.typo {
                     fuzzy::scan_prepared(
                         &folded.chars,
                         &term.chars,
@@ -143,6 +163,9 @@ impl Matcher {
                 )
                 .map(|pair| pair.0);
             }
+        }
+        if !self.terms.iter().all(|term| term.may_match(field)) {
+            return None;
         }
         self.indices(field.as_str(), hits)
     }
@@ -358,10 +381,10 @@ mod tests {
         assert!(!refines("!test", "!tests"));
         assert!(!refines("xyz", "x"));
         assert!(!refines("cafe", "café"));
-        assert!(
-            !Matcher::fuzzy("test")
-                .typo_tolerance(true)
-                .can_refine(&Matcher::fuzzy("tes"))
-        );
+        let tolerant = |q| Matcher::fuzzy(q).typo_tolerance(true);
+        assert!(!tolerant("test").can_refine(&tolerant("tes")));
+        assert!(tolerant("tests").can_refine(&tolerant("test")));
+        assert!(!tolerant("tests").can_refine(&Matcher::fuzzy("test")));
+        assert!(Matcher::fuzzy("tests").can_refine(&tolerant("test")));
     }
 }

@@ -3,7 +3,7 @@
 
 use lipan_match::{
     CaseMatching as C, MatchMode as M, Matcher, Normalization as N, PreparedText, SearchIndex,
-    contiguous,
+    SearchMatch, contiguous,
 };
 // Deterministic xorshift64. Keep the tests independent of external crates.
 struct Rand(u64);
@@ -147,6 +147,48 @@ fn typo_matching_agrees_with_enumerating_single_edits() {
                 m.indices(x, &mut hits).is_some(),
                 "q={query:?}, x={x:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn typo_prefixes_preserve_scores_order_and_original_highlights() {
+    let fields = [
+        "search.rs",
+        "src/search.rs",
+        "src/Search.rs",
+        "seacrh.rs",
+        "Café/Straße",
+        "Cafe\u{301}/Straße",
+        "ß/STRASSE",
+        "汉语/βάρβαροι.js",
+    ];
+    let mut index = SearchIndex::new(fields);
+    let mut raw = vec![];
+    let mut prepared = vec![];
+    for query in [
+        "xearch.rs", // "xea" excludes search.rs, "xear" admits it again
+        "seacrh.rs", // the swap crosses the end of "seac"
+        "seearch",
+        "cafx strasze", // one substitution per term after folding
+        "café",
+        "βαρβαροι.js",
+    ] {
+        for (start, c) in query.char_indices() {
+            let prefix = &query[..start + c.len_utf8()];
+            let matcher = || Matcher::fuzzy(prefix).typo_tolerance(true);
+            let mut reference = matcher();
+            let mut expected = Vec::new();
+            for (i, field) in fields.iter().enumerate() {
+                let score = reference.indices(field, &mut raw);
+                let actual = reference.indices_prepared(index.get(i).unwrap(), &mut prepared);
+                assert_eq!((actual, &prepared), (score, &raw), "{prefix} in {field}");
+                if let Some(score) = score {
+                    expected.push(SearchMatch { index: i, score });
+                }
+            }
+            expected.sort_by_key(|m| std::cmp::Reverse(m.score));
+            assert_eq!(index.search(matcher()), expected, "{prefix}");
         }
     }
 }

@@ -71,6 +71,7 @@ struct Term {
     ignore_case: bool,
     normalize: bool,
     typo: bool,
+    mask: u64,
 }
 
 impl Term {
@@ -143,6 +144,7 @@ impl Term {
         };
         Some(Self {
             text,
+            mask: index::mask(&chars),
             chars,
             kind,
             negative,
