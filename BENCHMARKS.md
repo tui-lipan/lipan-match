@@ -92,21 +92,20 @@ rescans every path. The table is sorted by the time for that larger run.
 
 | Matcher | First | Top five | Highlights | Mean per query | 105 keys | Peak RSS (KiB) |
 |---|---:|---:|---:|---:|---:|---:|
-| lipan-match | 31 | 31 | 30/31 | **1.48 µs** | **128.90 ms** | 25,452 |
-| Frizbee | 26 | 27 | 22/27 | 3.23 µs | 185.87 ms | 10,264 |
-| lipan-match, typos on | **38** | **38** | **38/38** | 4.40 µs | 196.56 ms | 25,652 |
-| Frizbee, typos on | 36 | 38 | 23/38 | 5.75 µs | 319.49 ms | 11,140 |
-| Nucleo | 26 | 28 | 27/29 | 8.82 µs | 697.51 ms | 14,940 |
-| fzy | 26 | 26 | 23/27 | 5.59 µs | 856.91 ms | 17,572 |
-| SkimMatcherV2 | 25 | 26 | 23/27 | 20.43 µs | 2,042.62 ms | **9,136** |
-| fzf | 26 | 28 | 27/29 | 20.97 µs | 2,217.32 ms | 12,536 |
-| sublime_fuzzy | 24 | 26 | 21/27 | 253.71 µs | 11,026.24 ms | 9,536 |
+| lipan-match | 31 | 31 | 30/31 | **1.45 µs** | **144.63 ms** | 22,080 |
+| Frizbee | 26 | 27 | 22/27 | 3.34 µs | 195.77 ms | 10,364 |
+| lipan-match, typos on | **38** | **38** | **38/38** | 4.31 µs | 211.15 ms | 22,092 |
+| Frizbee, typos on | 36 | 38 | 23/38 | 5.97 µs | 340.43 ms | 10,976 |
+| Nucleo | 26 | 28 | 27/29 | 9.16 µs | 742.33 ms | 15,160 |
+| fzy | 26 | 26 | 23/27 | 5.80 µs | 904.78 ms | 17,508 |
+| SkimMatcherV2 | 25 | 26 | 23/27 | 21.11 µs | 2,139.44 ms | **9,324** |
+| fzf | 26 | 28 | 27/29 | 21.75 µs | 2,317.41 ms | 12,528 |
+| sublime_fuzzy | 24 | 26 | 21/27 | 261.51 µs | 11,452.56 ms | 9,732 |
 
-Lipan-match had the lowest total time in both modes. With defaults it beat
-Frizbee on 11 of the 12 sequences. Frizbee was quicker on `gitingore`
-(12.30 vs 12.80 ms). With typos enabled, lipan-match beat Frizbee on all
-12 sequences. Other engines also led on individual searches. For example,
-fzf was fastest on `汉语.txt` and `テスト`.
+Lipan-match had the lowest total time with defaults and with typos enabled.
+It beat Frizbee on 10 of the 12 sequences with defaults and 12 of 12 with
+typos enabled. The [per-query results](comparison/timings.md) show how the
+order changes between searches.
 
 Lipan-match placed the wanted file first on all 11 accent and Unicode
 queries in both modes. With typo tolerance, it also ranked nine of ten
@@ -122,27 +121,57 @@ process memory. The larger corpus only measures performance.
 
 ### Speed and memory trade-off
 
-On this machine, the sum of the 12 sequence medians fell from
-[262.08 ms](https://github.com/tui-lipan/lipan-match/blob/525c3909aa22efbbaff1fce5e4f2d83fe98bd1f9/comparison/timings.md)
-to 128.90 ms with defaults and from 520.70 ms to 196.56 ms
-with typo tolerance. Both runs use the same paths, prefixes and sorting
-rules. Each query scans the entire list.
+The full-scan comparison above uses `b9e7a69`. Relative to the
+[previous run](https://github.com/tui-lipan/lipan-match/blob/87973e76e513ee80d34152572c9e9900c4d57d5b/comparison/timings.md),
+the default process peak fell from 25,452 to 22,080 KiB. Full scans took
+144.63 ms against 128.90 ms previously. With typos enabled, peak RSS
+went from 25,652 to 22,092 KiB and time went from 196.56 to 211.15 ms.
 
-For ASCII fields of 32–128 bytes, `PreparedText` caches seven bit masks for
-the lowercase bytes and one for word starts. Each mask uses one bit per
-source position. Case-insensitive fuzzy terms of up to 16 bytes can
-track subsequences, literal runs and possible edits in parallel.
-Shorter labels use the regular scanner because scanning is faster
-for them. Raw ASCII searches compare eight candidate offsets at once
-when looking for substrings and scanning backwards.
+To separate the cost of the new layout from drift between runs, the
+following check alternated the two binaries on CPU 2. Each pair used the
+same 105 keystrokes, reversing the order of the binaries on every other
+pair. The last column gives the median percentage change within pairs.
 
-This trades memory and preparation time for repeated search speed. Peak
-RSS with defaults went from 17,296 to 25,452 KiB in the comparison.
-Preparing an index from shared strings went from 3.04 to 9.59 ms
-on the same paths (median of three processes, CPU 2). Typing `search`
-on the warm index fell from 28.89 to 13.70 ms. To measure preparation,
-run the [typing example](examples/typing.rs) with `--stdin` and redirect
-`comparison/target/diverse.txt` into it.
+| Time for 105 keys | Before (`87973e7`) | After (`b9e7a69`) | Paired change |
+|---|---:|---:|---:|
+| Full scan, defaults | 139.05 ms | 142.63 ms | +2.5% |
+| Full scan, typos on | 213.65 ms | 211.51 ms | -0.9% |
+| Warm index, defaults | 130.91 ms | 131.49 ms | +0.5% |
+| Warm index, typos on | 161.95 ms | 160.72 ms | -1.0% |
+
+The full-scan check used ten pairs of processes. Each process summed the
+median of three scans per key after a warm-up (`--sample` with three rounds
+and one pass). The warm-index check used four pairs, each running the
+[typing comparison](comparison/examples/typos.rs) with 31 repetitions per
+sequence. Each time column shows the median of those process totals.
+The nine-configuration comparison above uses its own sampling protocol.
+
+The [index memory example](comparison/README.md#index-memory) measures
+the increase in resident memory when building a `SearchIndex` from shared
+strings. The table shows medians across five fresh processes on CPU 2
+with Rust 1.96.1 on Linux x86-64. The same probe was built against each
+revision. No queries ran during this measurement.
+
+| 59,553 input labels | Added RSS (`87973e7`) | Added RSS (`b9e7a69`) | Reduction |
+|---|---:|---:|---:|
+| Original paths | 10,940 KiB | 7,176 KiB | 34% |
+| Filenames only | 3,684 KiB | 2,852 KiB | 23% |
+| Paths with synthetic `漢字/` prefix | 31,128 KiB | 22,920 KiB | 26% |
+| Paths with synthetic `Straße/` prefix | 57,252 KiB | 27,252 KiB | 52% |
+
+Preparing the original paths took 6.82 ms, down from 10.17 ms.
+On this target, each `PreparedText` now occupies 40 bytes before shared
+allocations, down from 48. ASCII fields of 32–64, 65–96 and 97–128 bytes
+respectively use 56, 84 and 112 bytes of character masks. Previously each
+used 128 bytes. Shorter and longer fields use the scanner. The scorer
+checks word starts directly in the original label. It uses the masks for
+case-insensitive ASCII fuzzy terms of up to 16 bytes, tracking subsequences,
+literal runs and possible edits in parallel.
+
+Unicode fields keep only the used part of the folded buffers. The offset
+map records where positions shift as letters expand or marks combine.
+The synthetic cases exercise those paths because the real list has only
+15 non-ASCII names. Savings depend on how often offsets change.
 
 ### Indexed typing with typo tolerance
 
@@ -154,25 +183,25 @@ Vite and VS Code. Only 15 paths contain non-ASCII characters. Keep the
 of accented names and hand-checked highlights.
 
 The indexed search reuses earlier results when a prefix can safely narrow
-the candidates. The [previous measurements](https://github.com/tui-lipan/lipan-match/blob/525c3909aa22efbbaff1fce5e4f2d83fe98bd1f9/BENCHMARKS.md#indexed-typing-with-typo-tolerance)
+the candidates. The [previous measurements](https://github.com/tui-lipan/lipan-match/blob/87973e76e513ee80d34152572c9e9900c4d57d5b/BENCHMARKS.md#indexed-typing-with-typo-tolerance)
 used the same workload.
 
-| Complete query on 59,553 paths | Defaults (`7739657`) | Typos on (`7739657`) |
+| Complete query on 59,553 paths | Defaults (`b9e7a69`) | Typos on (`b9e7a69`) |
 |---|---:|---:|
-| `serach.rs` | 16.06 ms | 18.12 ms |
-| `gitingore` | 9.18 ms | 10.95 ms |
-| `core flags mod` | 18.03 ms | 22.93 ms |
-| `main.rs` | 7.87 ms | 10.00 ms |
-| `strasse` | 18.24 ms | 19.96 ms |
-| `βαρβαροι` | 0.22 ms | 0.52 ms |
-| `汉语.txt` | 1.13 ms | 1.43 ms |
-| `mian.go` | 7.27 ms | 9.44 ms |
-| `package.json` | 7.10 ms | 8.94 ms |
-| `vite config` | 16.18 ms | 22.26 ms |
-| `extensoin.ts` | 10.51 ms | 13.72 ms |
-| `テスト` | 0.58 ms | 0.58 ms |
-| **Sum of medians** | **112.39 ms** | **138.85 ms** |
-| Peak RSS | 20,536 KiB | 20,524 KiB |
+| `serach.rs` | 18.81 ms | 20.93 ms |
+| `gitingore` | 10.54 ms | 12.53 ms |
+| `core flags mod` | 21.83 ms | 27.47 ms |
+| `main.rs` | 9.11 ms | 11.40 ms |
+| `strasse` | 21.39 ms | 23.43 ms |
+| `βαρβαροι` | 0.23 ms | 0.52 ms |
+| `汉语.txt` | 1.17 ms | 1.48 ms |
+| `mian.go` | 8.56 ms | 10.94 ms |
+| `package.json` | 8.05 ms | 10.00 ms |
+| `vite config` | 19.18 ms | 25.79 ms |
+| `extensoin.ts` | 11.81 ms | 15.31 ms |
+| `テスト` | 0.62 ms | 0.61 ms |
+| **Sum of medians** | **131.28 ms** | **160.41 ms** |
+| Peak RSS | 16,908 KiB | 16,844 KiB |
 
 Each query time is the median of three process medians, with 31 sequences
 per process. Times include compiling each prefix, searching the warm index
@@ -180,7 +209,7 @@ and sorting. Peak resident memory is the median for the whole process
 (Linux `ru_maxrss`).
 
 For all 105 keystrokes, the index agreed with a full rescan. Revisions
-`525c390` and `7739657` produced byte-identical `--dump` output for 1,650,635 rows with
+`87973e7` and `b9e7a69` produced byte-identical `--dump` output for 1,650,635 rows with
 typos enabled and 1,610,216 with defaults, including scores, order and
 original Unicode highlight positions.
 
