@@ -7,8 +7,11 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+frizbee = "=0.13.0"
+fuzzy-matcher = "=0.3.7"
 lipan-match = { path = ".." }
 nucleo-matcher = "=0.3.1"
+sublime_fuzzy = "=0.7.0"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 

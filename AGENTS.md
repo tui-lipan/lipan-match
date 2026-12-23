@@ -26,7 +26,8 @@ Before editing a file, read every `AGENTS.md` between the root and that file.
   `cargo test --test properties incremental_ranking_agrees_with_rebuilding_from_raw_fields`.
   Run the full release properties suite too. Debug builds sample fewer cases.
 - For scoring, matching or highlight changes, rerun the file comparison
-  from `comparison/` and inspect the diff in `results.md`. Keep the frozen
+  from `comparison/` after building the fzf and fzy runner with
+  `sh native/build.sh`. Inspect the diff in `results.md`. Keep the frozen
   paths, queries and expected answers intact. Commit intentional result
   changes. [CI](.github/workflows/ci.yml) checks this workspace separately.
 - For performance claims, follow [BENCHMARKS.md](BENCHMARKS.md) and compare

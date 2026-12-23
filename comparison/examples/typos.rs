@@ -6,23 +6,7 @@ use std::hint::black_box;
 use std::io;
 use std::time::{Duration, Instant};
 
-const QUERIES: [&str; 7] = [
-    "serach.rs",
-    "gitingore",
-    "core flags mod",
-    "main.rs",
-    "strasse",
-    "βαρβαροι",
-    "汉语.txt",
-];
-
-const EXTRA_QUERIES: [&str; 5] = [
-    "mian.go",
-    "package.json",
-    "vite config",
-    "extensoin.ts",
-    "テスト",
-];
+use comparison::queries::{EXTRA_QUERIES, QUERIES};
 
 // Check the whole ranking against an independent rescan before writing
 // the prepared highlights in rank order for comparison across builds.

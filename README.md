@@ -65,7 +65,8 @@ labels, lipan-match was 2.06× to 13.17× faster across six queries. When
 only Nucleo had prepared labels, it won three of the six. The scorers
 can rank the same candidates differently. The
 [file search comparison](https://github.com/tui-lipan/lipan-match/blob/main/BENCHMARKS.md#check-the-results-on-file-searches)
-shows what each one finds, misses and highlights.
+shows what lipan-match, Nucleo, Skim, Frizbee, sublime_fuzzy, fzf and fzy
+find, miss and highlight.
 
 **Typing into a fixed list.** Over 8,192 paths, typing `search` one letter
 at a time took **0.89 ms** with a warm index and **1.49 ms** with six full

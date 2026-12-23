@@ -35,32 +35,64 @@ results, separated by tabs. Brackets mark the characters a reader would
 expect to see highlighted. A second entry is either another file that
 answers the query or another reasonable highlight of the same file.
 
-## Rules
+## Matchers and rules
 
-- Both engines get prepared fields, smart case, accent folding and fuzzy
-  terms split on spaces. nucleo-matcher uses its `match_paths` settings.
-  lipan-match runs once with its defaults and once with typo tolerance.
-- Rows sort by score. Equal scores keep the order of `paths.txt`.
-- A query is a miss when no wanted path is returned.
-- Every highlight on every returned row must spell the query after folding
-  case and accents, allowing one edit when typo tolerance is on. The first
-  wanted path is also compared with the brackets. A combining accent may
-  be highlighted or not.
+All seven matchers search complete paths. The queries are lowercase or
+caseless. Spaces separate required fuzzy terms. For single-term APIs the
+adapter sums the scores and unions the highlights. A missing term rules
+out the path. Each matcher applies its own Unicode and case rules.
+
+| Matcher | Configuration |
+|---|---|
+| lipan-match (this checkout) | Fuzzy search on `PreparedText`, with and without typo tolerance |
+| [nucleo-matcher 0.3.1](https://docs.rs/nucleo-matcher/0.3.1/nucleo_matcher/) | `match_paths`, smart case and normalization, prepared UTF-32 fields |
+| [fuzzy-matcher 0.3.7](https://docs.rs/fuzzy-matcher/0.3.7/fuzzy_matcher/) | `SkimMatcherV2` with smart case |
+| [frizbee 0.13.0](https://docs.rs/frizbee/0.13.0/frizbee/) | `match_list`, smart case and Unicode, with zero or one allowed typo |
+| [sublime_fuzzy 0.7.0](https://docs.rs/sublime_fuzzy/0.7.0/sublime_fuzzy/) | `best_match` with its default scoring |
+| [fzf 0.76.0](https://pkg.go.dev/github.com/junegunn/fzf@v0.76.0/src/algo) | Go `FuzzyMatchV2`, path scoring, case insensitive, normalization for unaccented terms, shared slab |
+| [fzy 1.1](https://github.com/jhawthorn/fzy/tree/v1.1) | C `has_match` then `match` or `match_positions`, default score weights |
+
+Typo mode allows one edit per eligible term (4–64 characters). Frizbee's
+`max_typos` limits missing characters in its prefilter. Its Smith-Waterman
+alignment can highlight just part of a term even with that limit set to
+zero. Lipan-match uses its own one-edit rules. Compare the number of rows
+returned alongside timing and rank.
+
+[results.md](results.md) shows the first wanted path's rank and the top
+three results per query. Equal scores keep input order. A miss means no
+wanted path was returned. Ranking uses the score-only call where available.
+The report flags differences when requesting positions changes a score.
+
+We map highlights back to zero-based Unicode scalar positions in the
+original path, merge duplicates and ignore combining marks. **Expected
+highlight** counts exact agreement with the brackets on the first wanted
+result, among queries where one was found. **Rows spelling the query**
+checks all returned rows independently. It folds case and accents and
+looks for each term in the highlighted characters, allowing one edit for
+eligible terms in typo mode. This diagnostic never changes the ranking.
 
 ## Run it
 
+From `comparison/`, use Rust 1.96+, Git, Go 1.23+ with cgo enabled and a
+C compiler. The build downloads pinned scorer sources. The Go helper
+calls the C scorer once per term over the full list and runs the fzf
+algorithm directly. Neither terminal UI runs. All dependencies stay in
+this standalone workspace.
+
 ```sh
-cargo run --release --locked > results.md
-cargo run --release --locked -- --time
+sh native/build.sh
+cargo build --release --locked
+target/release/comparison > results.md
+target/release/comparison --time
+python3 diverse.py > target/diverse.txt
+target/release/comparison --large
 ```
 
-[results.md](results.md) has the position of each wanted file and the top
-three rows with highlights. It is the same on every machine. The second
-command prints how long each query takes with the same fields. It times
-compiling the query, scoring all 234 paths and sorting, but not
-highlighting. The engines take turns for 31 rounds of ten passes in each of
-five processes, and the table shows the median of the five process medians.
-[timings.md](timings.md) records one run.
+The last two commands use the [six-repository corpus](#typing-across-six-repositories).
+CI checks the smaller deterministic report. [timings.md](timings.md)
+records the full scans, sampling method and peak memory. On Linux, prefix
+the timing commands with `taskset -c 2` to pin the runners to CPU 2, or
+choose another available CPU. The indexed runs below are separate.
 
 ## Typing with typo tolerance
 

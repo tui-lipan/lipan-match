@@ -83,53 +83,38 @@ Use the same preparation policy on both sides when evaluating a new corpus.
 
 ## Check the results on file searches
 
-A faster search is only useful if it finds the right file. The
-[comparison](comparison/README.md) runs 39 queries over 234 file paths
-from ripgrep and nine other projects, including typos, separators and
-accented names. The paths, queries and expected answers were committed
-before either engine ran.
+The [comparison](comparison/README.md) runs seven matchers in nine
+configurations. The first four result columns cover **39 hand-labeled
+queries on 234 paths**. Highlights count exact agreement on the first
+wanted file among queries that found one. The final two columns cover
+**105 keystrokes on 59,553 paths** across six repositories. Each keystroke
+rescans every path. The table is sorted by the time for that larger run.
 
-| Queries | Engine | Wanted file first | Missed | Expected highlight | Mean time per query |
-|---|---|---:|---:|---:|---:|
-| 5 names | nucleo-matcher | 5 | 0 | 5 of 5 | 7.95 µs |
-| | lipan-match | 5 | 0 | 5 of 5 | 1.02 µs |
-| | lipan-match, typos on | 5 | 0 | 5 of 5 | 4.86 µs |
-| 5 abbreviations | nucleo-matcher | 5 | 0 | 5 of 5 | 7.54 µs |
-| | lipan-match | 5 | 0 | 5 of 5 | 0.76 µs |
-| | lipan-match, typos on | 5 | 0 | 5 of 5 | 3.29 µs |
-| 8 with separators | nucleo-matcher | 4 | 2 | 6 of 6 | 13.02 µs |
-| | lipan-match | 6 | 2 | 6 of 6 | 2.12 µs |
-| | lipan-match, typos on | 8 | 0 | 8 of 8 | 6.19 µs |
-| 10 with typos | nucleo-matcher | 4 | 6 | 3 of 4 | 7.93 µs |
-| | lipan-match | 4 | 6 | 3 of 4 | 1.45 µs |
-| | lipan-match, typos on | 9 | 1 | 9 of 9 | 4.61 µs |
-| 11 with accents | nucleo-matcher | 8 | 2 | 8 of 9 | 7.01 µs |
-| | lipan-match | 11 | 0 | 11 of 11 | 1.64 µs |
-| | lipan-match, typos on | 11 | 0 | 11 of 11 | 4.91 µs |
-| **All 39** | nucleo-matcher | 26 | 10 | 27 of 29 | 8.67 µs |
-| | lipan-match | 31 | 8 | 30 of 31 | 1.50 µs |
-| | lipan-match, typos on | 38 | 1 | 38 of 38 | 4.88 µs |
+| Matcher | First | Top five | Highlights | Mean per query | 105 keys | Peak RSS (KiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Frizbee | 26 | 27 | 22/27 | 3.12 µs | **188.30 ms** | 10,296 |
+| lipan-match | 31 | 31 | 30/31 | **1.51 µs** | 262.08 ms | 17,296 |
+| Frizbee, typos on | 36 | 38 | 23/38 | 5.56 µs | 323.08 ms | 11,252 |
+| lipan-match, typos on | **38** | **38** | **38/38** | 4.94 µs | 520.70 ms | 17,468 |
+| Nucleo | 26 | 28 | 27/29 | 8.48 µs | 709.62 ms | 15,100 |
+| fzy | 26 | 26 | 23/27 | 5.41 µs | 871.28 ms | 17,572 |
+| SkimMatcherV2 | 25 | 26 | 23/27 | 19.67 µs | 2,061.13 ms | **9,364** |
+| fzf | 26 | 28 | 27/29 | 20.31 µs | 2,230.68 ms | 12,536 |
+| sublime_fuzzy | 24 | 26 | 21/27 | 247.63 µs | 11,061.04 ms | 9,832 |
 
-The highlight column counts only queries whose wanted file was found.
-With typo tolerance enabled, all 38 of those files ranked first and had
-the expected highlights. Equal scores still keep input order.
+Lipan-match placed the wanted file first on all 11 accent and Unicode
+queries in both modes. With typo tolerance, it also ranked nine of ten
+misspellings first, as did Frizbee. Both missed `hyprelnik`. Frizbee's
+other two results outside first place were `core flags mod` and `strasse`.
 
-- `core flags mod` moved from third to first in both lipan-match modes.
-  Consecutive path components get one extra point when only separators
-  and combining accents fall between matches.
-- `printer/json` now highlights `[printer]/src[/json].rs`. For `umlaut`,
-  the last letter stays in `[üm] [laut]` instead of moving to `.txt`.
-- With typos enabled, `escepe` highlights `crates/cli/src/[escape].rs`.
-  The default search still needs letters from the parent directories
-  to spell that query. The transpositions `serach.rs` and `gitingore`
-  still put `search.rs` and `.gitignore` first.
+The typo settings use different rules. Across the 105 keystrokes, Frizbee
+with typos returned 2,525,685 rows and lipan-match with typos returned
+1,650,635. Frizbee can highlight part of the query. The [full results](comparison/results.md)
+show every wanted rank, misses and highlighted examples. The
+[timings](comparison/timings.md) show each query, sampling details and
+process memory. The larger corpus only measures performance.
 
-The last column averages the per-query medians in
-[timings.md](comparison/timings.md). Each query includes compilation,
-scoring prepared fields and sorting. See [results.md](comparison/results.md)
-for the top three rows with scores and highlights.
-
-### Typing with typo tolerance
+### Indexed typing with typo tolerance
 
 The [six-repository workload](comparison/README.md#typing-across-six-repositories)
 contains 59,553 distinct paths and 39,758 distinct filenames. It includes
@@ -174,18 +159,15 @@ builds produced byte-identical `--dump` output for 1,650,635 rows with
 typos enabled and 1,610,216 with defaults, including scores, order and
 original Unicode highlight positions.
 
-Both benchmarks ran on CPU 2 of an Intel Core Ultra 5 338H with Rust
-1.96.1 on Linux x86-64. On the 39 complete queries above, the mean time
-with typos enabled fell from 7.32 µs to 4.88 µs. That still costs about
-3.3 times as much as the default search. The multi-term query `test util`
-remains the slowest at 23.31 µs.
+These indexed benchmarks ran on CPU 2 of an Intel Core Ultra 5 338H
+with Rust 1.96.1 on Linux x86-64.
 
 ### Known misses
 
 - **One edit per term.** No setting finds `hyperlink.rs` for `hyprelnik`.
 - **Separators are literal.** Without typo tolerance, `line-buffer` misses
-  `line_buffer.rs` and `flags\mod.rs` misses `flags/mod.rs`. Both engines
-  behave this way.
+  `line_buffer.rs` and `flags\mod.rs` misses `flags/mod.rs`. All seven
+  matchers behave this way.
 - **nucleo-matcher and Unicode.** It misses `Begrænset.js` for `begraenset`
   and `βάρβαροι.js` for `βαρβαροι`, and puts `Straße.xml` sixth for `strasse`.
 

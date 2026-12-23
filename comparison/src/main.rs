@@ -1,26 +1,12 @@
-//! Rank the same file searches with nucleo-matcher and lipan-match.
-//! `cargo run --release --locked` prints results.md. Add `-- --time` for timings.
+//! Compare complete file searches. See comparison/README.md for setup.
+use comparison::engines;
+mod timing;
 
-use std::cmp::Reverse;
-use std::hint::black_box;
-use std::process::Command;
-use std::time::Instant;
-
-use lipan_match::PreparedText;
-use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher as Nucleo, Utf32String};
+use engines::{ENGINES, Engine, Hits, Scorer};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-use unicode_segmentation::UnicodeSegmentation;
 
-const ENGINES: [&str; 3] = ["nucleo-matcher", "lipan-match", "lipan-match, typos on"];
 const KINDS: [&str; 5] = ["name", "short", "separator", "typo", "accent"];
 const TOP: usize = 3;
-const PROCESSES: usize = 5;
-const ROUNDS: usize = 31;
-const PASSES: usize = 10;
-
-type Hits = Vec<(usize, u32)>;
-
 struct Case {
     kind: &'static str,
     query: &'static str,
@@ -31,10 +17,6 @@ struct Case {
 struct Corpus {
     paths: Vec<&'static str>,
     cases: Vec<Case>,
-    nucleo_fields: Vec<Utf32String>,
-    lipan_fields: Vec<PreparedText>,
-    nucleo: Nucleo,
-    buffer: Vec<u32>,
 }
 
 /// Remove the brackets from an expected result and return the marked offsets.
@@ -73,7 +55,7 @@ fn mark(text: &str, hits: &[u32]) -> String {
     out
 }
 
-/// Fold with Unicode tables that neither matcher uses.
+/// Fold independently of the matchers.
 fn fold(text: &str) -> Vec<char> {
     let text = text.to_lowercase().replace('ß', "ss").replace('æ', "ae");
     text.replace('ø', "o")
@@ -109,6 +91,7 @@ fn spells(query: &str, path: &str, hits: &[u32], typos: bool) -> bool {
         && terms.iter().all(|term| {
             subsequence(term, &marked)
                 || typos
+                    && (4..=64).contains(&term.len())
                     && (term.len() - 1..=term.len())
                         .any(|n| marked.windows(n).any(|text| one_edit(term, text)))
         })
@@ -138,74 +121,81 @@ impl Corpus {
         });
         Self {
             cases: cases.collect(),
-            nucleo_fields: paths.iter().map(|&p| p.into()).collect(),
-            lipan_fields: paths.iter().map(|&p| PreparedText::new(p)).collect(),
-            nucleo: Nucleo::new(Config::DEFAULT.match_paths()),
-            buffer: vec![],
             paths,
         }
     }
+}
 
-    /// Compile the query, score every path and sort. This is the timed work.
-    fn rank(&mut self, engine: usize, query: &str, out: &mut Hits) {
-        out.clear();
-        if engine == 0 {
-            let pattern = nucleo_pattern(query);
-            let fields = self.nucleo_fields.iter().enumerate();
-            out.extend(fields.filter_map(|(i, field)| {
-                Some((i, pattern.score(field.slice(..), &mut self.nucleo)?))
-            }));
-        } else {
-            let mut matcher = lipan_matcher(engine, query);
-            let fields = self.lipan_fields.iter().enumerate();
-            out.extend(fields.filter_map(|(i, field)| {
-                Some((i, matcher.score_prepared(field, &mut self.buffer)?.0))
-            }));
+struct Ranking {
+    rows: Hits,
+    highlights: Vec<Vec<u32>>,
+    discrepancies: String,
+}
+
+fn rankings(engine: Engine, paths: &[&str], cases: &[Case]) -> Vec<Ranking> {
+    let mut lists = Vec::new();
+    if engine.native() {
+        let queries: Vec<_> = cases.iter().map(|c| c.query).collect();
+        let data = engine.run_native("paths.txt", &queries, 0, 0);
+        lists.resize_with(cases.len(), || Ranking {
+            rows: vec![],
+            highlights: vec![],
+            discrepancies: String::new(),
+        });
+        for line in data.lines() {
+            let mut fields = line.split_whitespace();
+            let q: usize = fields.next().unwrap().parse().unwrap();
+            let i = fields.next().unwrap().parse().unwrap();
+            let score = fields.next().unwrap().parse().unwrap();
+            lists[q].rows.push((i, score));
+            lists[q]
+                .highlights
+                .push(fields.map(|p| p.parse().unwrap()).collect());
         }
-        out.sort_by_key(|row| Reverse(row.1));
+    } else {
+        let mut scorer = Scorer::new(engine, paths);
+        for case in cases {
+            let mut rows = vec![];
+            scorer.rank(case.query, &mut rows);
+            let mut discrepancies = String::new();
+            let mut highlights = Vec::with_capacity(rows.len());
+            for &(i, score) in &rows {
+                let (with_positions, hits) = scorer.highlight(case.query, i);
+                if matches!(engine, Engine::Lipan | Engine::LipanTypos | Engine::Nucleo) {
+                    assert_eq!(score, with_positions, "{} in {}", case.query, paths[i]);
+                }
+                if with_positions != score {
+                    discrepancies += &format!(
+                        "- {} `{}` in `{}` scored {score} when ranking and {with_positions} with positions.\n",
+                        engine.name(),
+                        case.query,
+                        paths[i]
+                    );
+                }
+                highlights.push(hits);
+            }
+            lists.push(Ranking {
+                rows,
+                highlights,
+                discrepancies,
+            });
+        }
     }
-
-    /// Highlighted character offsets in the original path, without combining marks.
-    fn highlight(&mut self, engine: usize, query: &str, (index, score): (usize, u32)) -> Vec<u32> {
-        let mut hits = vec![];
-        let path = self.paths[index];
-        let found = if engine == 0 {
-            let field = self.nucleo_fields[index].slice(..);
-            let found = nucleo_pattern(query).indices(field, &mut self.nucleo, &mut hits);
-            // Nucleo counts graphemes. Convert to the first character of each.
-            let mut starts = vec![];
-            let mut offset = 0;
-            for grapheme in path.graphemes(true) {
-                starts.push(offset);
-                offset += grapheme.chars().count() as u32;
-            }
-            for hit in &mut hits {
-                *hit = starts[*hit as usize];
-            }
+    for list in &mut lists {
+        assert!(
+            list.rows
+                .windows(2)
+                .all(|p| p[0].1 > p[1].1 || p[0].1 == p[1].1 && p[0].0 < p[1].0),
+            "{engine:?} sort order"
+        );
+        for (&(i, _), hits) in list.rows.iter().zip(&mut list.highlights) {
             hits.sort_unstable();
             hits.dedup();
-            found
-        } else {
-            lipan_matcher(engine, query).indices_prepared(&self.lipan_fields[index], &mut hits)
-        };
-        assert_eq!(found, Some(score), "{query} in {path}");
-        let chars: Vec<char> = path.chars().collect();
-        hits.retain(|&i| !is_combining_mark(chars[i as usize]));
-        hits
+            let chars: Vec<_> = paths[i].chars().collect();
+            hits.retain(|&p| !is_combining_mark(chars[p as usize]));
+        }
     }
-}
-
-fn nucleo_pattern(query: &str) -> Pattern {
-    Pattern::new(
-        query,
-        CaseMatching::Smart,
-        Normalization::Smart,
-        AtomKind::Fuzzy,
-    )
-}
-
-fn lipan_matcher(engine: usize, query: &str) -> lipan_match::Matcher {
-    lipan_match::Matcher::fuzzy(query).typo_tolerance(engine == 2)
+    lists
 }
 
 /// One-based position of the first wanted path, and whether input order
@@ -233,46 +223,56 @@ struct Tally {
     spelled: usize,
 }
 
-fn report(corpus: &mut Corpus) {
-    let cases = std::mem::take(&mut corpus.cases);
+fn report(corpus: Corpus) {
+    let cases = corpus.cases;
     let mut tallies = [[Tally::default(); ENGINES.len()]; KINDS.len()];
     let mut ranks = String::new();
     let mut details = String::new();
     let mut invalid = String::new();
-    let mut rows = vec![];
-    for case in &cases {
+    let all = ENGINES.map(|engine| rankings(engine, &corpus.paths, &cases));
+    for (q, case) in cases.iter().enumerate() {
         let kind = KINDS.iter().position(|k| *k == case.kind).unwrap();
         ranks += &format!("| {} | `{}` |", case.kind, case.query);
         details += &format!("\n{} `{}`\n", case.kind, case.query);
         for engine in 0..ENGINES.len() {
-            corpus.rank(engine, case.query, &mut rows);
+            let Ranking {
+                rows, highlights, ..
+            } = &all[engine][q];
             let tally = &mut tallies[kind][engine];
-            let position = position(case, &rows);
+            let position = position(case, rows);
             tally.first += usize::from(position.is_some_and(|p| p.0 == 1));
             tally.top_five += usize::from(position.is_some_and(|p| p.0 <= 5));
             tally.missed += usize::from(position.is_none());
-            details += &format!("  {} ({} rows)\n", ENGINES[engine], rows.len());
+            details += &format!("  {} ({} rows)\n", ENGINES[engine].name(), rows.len());
             let mut note = "";
+            let mut examples = 0;
             for (n, &row) in rows.iter().enumerate() {
                 let path = corpus.paths[row.0];
-                let hits = corpus.highlight(engine, case.query, row);
+                let hits = &highlights[n];
                 tally.rows += 1;
-                if spells(case.query, path, &hits, engine == 2) {
+                if spells(case.query, path, hits, ENGINES[engine].typos()) {
                     tally.spelled += 1;
-                } else {
-                    let marked = mark(path, &hits);
-                    invalid += &format!("- {} `{}` {marked}\n", ENGINES[engine], case.query);
+                } else if examples < 2 {
+                    examples += 1;
+                    let marked = mark(path, hits);
+                    invalid +=
+                        &format!("- {} `{}` `{marked}`\n", ENGINES[engine].name(), case.query);
                 }
                 let wanted = position.is_some_and(|p| p.0 == n + 1);
                 if wanted {
-                    let expected = case.wanted.iter().any(|w| w.0 == row.0 && w.1 == hits);
+                    let expected = case.wanted.iter().any(|w| w.0 == row.0 && w.1 == *hits);
                     tally.expected += usize::from(expected);
                     note = if expected { "" } else { " *" };
                 }
                 if n < TOP || wanted {
-                    let marked = mark(path, &hits);
+                    let marked = mark(path, hits);
                     let sign = if wanted { '>' } else { ' ' };
-                    details += &format!("  {sign} {:>3} {:>4}  {marked}\n", n + 1, row.1);
+                    let score = if ENGINES[engine] == Engine::Fzy {
+                        format!("{:.3}", row.1)
+                    } else {
+                        row.1.to_string()
+                    };
+                    details += &format!("  {sign} {:>3} {score:>4}  {marked}\n", n + 1);
                 }
             }
             ranks += &format!(" {}{note} |", label(position));
@@ -288,7 +288,7 @@ fn report(corpus: &mut Corpus) {
         "| Queries | Engine | First | Top five | Missed | Expected highlight | Rows spelling the query |\n|---|---|---:|---:|---:|---:|---:|"
     );
     for (kind, name) in KINDS.iter().chain(&["all"]).enumerate() {
-        for (engine, title) in ENGINES.iter().enumerate() {
+        for (engine, title) in ENGINES.map(Engine::name).iter().enumerate() {
             let mut sum = Tally::default();
             for tally in tallies
                 .iter()
@@ -323,11 +323,16 @@ fn report(corpus: &mut Corpus) {
         "\n## Position of the wanted file\n\nAn `=` means an unwanted path has the same score, so input order decided.\nA `*` means the wanted path has a different highlight from the expected one.\n"
     );
     println!(
-        "| Kind | Query | {} |\n|---|---|---:|---:|---:|\n{ranks}",
-        ENGINES.join(" | ")
+        "| Kind | Query | {} |\n|---|---|{}\n{ranks}",
+        ENGINES.map(Engine::name).join(" | "),
+        "---:|".repeat(ENGINES.len())
     );
+    println!("## Differences between ranking and highlight scores\n");
+    for ranking in all.iter().flatten() {
+        print!("{}", ranking.discrepancies);
+    }
     println!(
-        "## Highlights that do not spell the query\n\n{}",
+        "\n## Highlights outside the common spelling check\n\nUp to two examples per query and engine. The summary counts every row.\n\n{}",
         if invalid.is_empty() {
             "None.\n"
         } else {
@@ -339,84 +344,13 @@ fn report(corpus: &mut Corpus) {
     );
 }
 
-/// Microseconds per query and engine, median of interleaved rounds.
-fn sample(corpus: &mut Corpus) {
-    let queries: Vec<_> = corpus.cases.iter().map(|c| c.query).collect();
-    let mut rows = Vec::with_capacity(corpus.paths.len());
-    for query in queries {
-        let mut times = [const { Vec::new() }; ENGINES.len()];
-        for round in 0..ROUNDS + 1 {
-            for turn in 0..ENGINES.len() {
-                let engine = (round + turn) % ENGINES.len();
-                let start = Instant::now();
-                for _ in 0..PASSES {
-                    corpus.rank(engine, black_box(query), &mut rows);
-                    black_box(&rows);
-                }
-                // The first round only warms up caches.
-                if round > 0 {
-                    times[engine].push(start.elapsed().as_secs_f64() * 1e6 / PASSES as f64);
-                }
-            }
-        }
-        println!("{}", times.map(|t| median(t).to_string()).join("\t"));
-    }
-}
-
-fn median(mut values: Vec<f64>) -> f64 {
-    values.sort_by(f64::total_cmp);
-    values[values.len() / 2]
-}
-
-fn time(corpus: &mut Corpus) {
-    let exe = std::env::current_exe().unwrap();
-    let runs: Vec<Vec<Vec<f64>>> = (0..PROCESSES)
-        .map(|_| {
-            let output = Command::new(&exe).arg("--sample").output().unwrap();
-            assert!(output.status.success());
-            let text = String::from_utf8(output.stdout).unwrap();
-            text.lines()
-                .map(|l| l.split('\t').map(|v| v.parse().unwrap()).collect())
-                .collect()
-        })
-        .collect();
-    println!("| Query | {} |\n|---|---:|---:|---:|", ENGINES.join(" | "));
-    let mut rows = vec![];
-    for (n, case) in corpus.cases.iter().enumerate() {
-        assert!(runs.iter().all(|run| run.len() > n));
-        print!("| `{}` |", case.query);
-        for engine in 0..ENGINES.len() {
-            print!(
-                " {:.2} µs |",
-                median(runs.iter().map(|run| run[n][engine]).collect())
-            );
-        }
-        println!();
-    }
-    for engine in 0..ENGINES.len() {
-        let totals: Vec<f64> = runs
-            .iter()
-            .map(|run| run.iter().map(|q| q[engine]).sum())
-            .collect();
-        rows.push((ENGINES[engine], totals));
-    }
-    println!("\nAll queries, one pass each. Median and range of {PROCESSES} processes.\n");
-    for (engine, totals) in rows {
-        let low = totals.iter().copied().fold(f64::MAX, f64::min);
-        let high = totals.iter().copied().fold(0.0, f64::max);
-        println!(
-            "- {engine} {:.1} µs ({low:.1} to {high:.1})",
-            median(totals)
-        );
-    }
-}
-
 fn main() {
-    let mut corpus = Corpus::load();
-    match std::env::args().nth(1).as_deref() {
-        None => report(&mut corpus),
-        Some("--time") => time(&mut corpus),
-        Some("--sample") => sample(&mut corpus),
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None => report(Corpus::load()),
+        Some("--time") => timing::time(false),
+        Some("--large") => timing::time(true),
+        Some("--sample") => timing::sample(&args[1..]),
         Some(other) => panic!("unknown argument {other}"),
     }
 }
@@ -431,6 +365,7 @@ mod tests {
         assert!(!spells("fb", "FooBar", &[0, 4], false));
         assert!(!spells("fb", "FooBar", &[0, 1, 3], false));
         assert!(spells("strasse", "Straße", &[0, 1, 2, 3, 4, 5], false));
+        assert!(!spells("a", "b", &[0], true));
         assert!(spells("a c", "a-c", &[0, 2], false));
         assert!(!spells("a c", "a-c", &[0], false));
         for query in ["serach", "searrch", "seurch"] {
@@ -441,6 +376,29 @@ mod tests {
             assert!(!spells(query, "search", &[0, 1, 2, 3, 4, 5], false));
         }
         assert!(!spells("seruch", "search", &[0, 1, 2, 3, 4, 5], true));
+    }
+
+    #[test]
+    fn rust_scorers_require_all_terms_and_preserve_tied_unicode_offsets() {
+        let paths = ["é/汉语.txt", "é/汉语.txt", "é/汉语", "txt"];
+        let case = Case {
+            kind: "accent",
+            query: "汉语 txt",
+            wanted: vec![],
+        };
+        for engine in ENGINES.into_iter().filter(|e| !e.native()) {
+            let lists = rankings(engine, &paths, std::slice::from_ref(&case));
+            let list = &lists[0];
+            assert_eq!(list.rows.len(), 2, "{engine:?}");
+            assert_eq!(list.rows[0].0, 0);
+            assert_eq!(list.rows[1].0, 1);
+            assert_eq!(list.rows[0].1, list.rows[1].1);
+            assert_eq!(
+                list.highlights,
+                [vec![2, 3, 5, 6, 7], vec![2, 3, 5, 6, 7]],
+                "{engine:?}"
+            );
+        }
     }
 
     #[test]

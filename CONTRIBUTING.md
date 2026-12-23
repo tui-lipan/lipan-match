@@ -28,11 +28,13 @@ median time to rank the full sequence.
 
 ## Checking file search results
 
-After a change to matching, scoring or highlights, run this command and
-review the difference in the wanted files and their highlights.
+After a change to matching, scoring or highlights, review the difference in
+the wanted files and their highlights. The comparison needs Git, Go 1.23+
+with cgo enabled and a C compiler for the upstream fzf and fzy scorers.
 
 ```sh
 cd comparison
+sh native/build.sh
 cargo run --release --locked > results.md
 git diff results.md
 ```
