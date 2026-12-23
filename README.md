@@ -97,8 +97,12 @@ Compare scores within the same query.
 ## Search paths
 
 `Matcher::fuzzy` treats spaces as term separators. Every term must match in
-the same field. Escape a literal space with `\ `. Choose `Matcher::explorer`
-when you want these extra operators.
+the same field. Escape a literal space with `\ `. When scores would otherwise
+tie, adjacent path components get a small preference. For example,
+`core flags mod` favors `crates/core/flags/mod.rs` over
+`crates/core/flags/doc/mod.rs`.
+
+Choose `Matcher::explorer` when you want these extra operators.
 
 | Query | Match |
 |---|---|

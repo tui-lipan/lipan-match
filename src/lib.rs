@@ -349,10 +349,14 @@ impl Matcher {
     pub fn indices(&mut self, field: &str, hits: &mut Vec<u32>) -> Option<u32> {
         hits.clear();
         let mut total = 0u32;
+        let mut fuzzy_terms = 0;
         for term in &self.terms {
             match (term.negative, term.indices(field, &mut self.scratch, hits)) {
                 (true, None) => {}
-                (false, Some(score)) => total = total.saturating_add(score),
+                (false, Some(score)) => {
+                    total = total.saturating_add(score);
+                    fuzzy_terms += usize::from(term.kind == Kind::Fuzzy);
+                }
                 _ => {
                     hits.clear();
                     return None;
@@ -366,8 +370,28 @@ impl Matcher {
         if self.terms.len() > 1 || !self.scratch.positions.is_empty() {
             hits.dedup();
         }
+        // A single point distinguishes otherwise tied paths without
+        // scaling the bonus with the number of terms or directory depth.
+        if fuzzy_terms > 1 && direct_path(field, hits) {
+            total = total.saturating_add(1);
+        }
         Some(total)
     }
+}
+
+fn direct_path(field: &str, hits: &[u32]) -> bool {
+    let [_, .., last] = hits else { return false };
+    if *last as usize >= fuzzy::MAX_PATH_LEN {
+        return false;
+    }
+    let mut separator = false;
+    gaps_match(field, hits, |c| {
+        if matches!(c, '/' | '\\') {
+            separator = true;
+            return true;
+        }
+        unicode::is_accent(c)
+    }) && separator
 }
 
 /// Whether sorted, unique source positions form a run of at least two
@@ -382,13 +406,17 @@ pub fn contiguous(field: &str, hits: &[u32]) -> bool {
     if field.is_ascii() {
         return false;
     }
+    gaps_match(field, hits, unicode::is_accent)
+}
+
+fn gaps_match(field: &str, hits: &[u32], mut allowed: impl FnMut(char) -> bool) -> bool {
     let mut chars = field.chars().skip(hits[0] as usize);
     for pair in hits.windows(2) {
         if pair[1] <= pair[0] || chars.next().is_none() {
             return false;
         }
         for _ in pair[0] + 1..pair[1] {
-            if !chars.next().is_some_and(unicode::is_accent) {
+            if !chars.next().is_some_and(&mut allowed) {
                 return false;
             }
         }
@@ -452,6 +480,52 @@ mod tests {
             if expected {
                 assert_eq!(hits.last().copied(), Some(text.chars().count() as u32 - 1));
             }
+        }
+    }
+
+    #[test]
+    fn direct_paths_win_without_reordering_equal_scores() {
+        let paths = [
+            "crates/core/flags/complete/mod.rs",
+            "crates/core/flags/doc/mod.rs",
+            "crates/core/flags/mod.rs",
+            r"crates\core\flags\mod.rs",
+        ];
+        let mut index = super::SearchIndex::new(paths);
+        for query in ["core flags mod", "mod flags core !test"] {
+            for typos in [false, true] {
+                let rows = index.search(Matcher::explorer(query).typo_tolerance(typos));
+                assert_eq!(
+                    rows.iter().map(|m| m.index).collect::<Vec<_>>(),
+                    [2, 3, 0, 1]
+                );
+                assert_eq!(rows[0].score, rows[1].score);
+                assert_eq!(rows[2].score, rows[3].score);
+                assert!(rows[1].score > rows[2].score);
+            }
+        }
+    }
+
+    #[test]
+    fn path_preference_uses_original_offsets_and_only_separator_gaps() {
+        let mut raw = vec![];
+        let mut prepared = vec![];
+        for (text, bonus) in [
+            ("Straße/Café/mod.rs", 1),
+            ("Straße/Cafe\u{301}/mod.rs", 1),
+            ("Straße/Café/src/mod.rs", 0),
+            ("Straße Café mod.rs", 0),
+        ] {
+            let mut matcher = Matcher::fuzzy("strasse cafe mod");
+            let score = matcher.indices(text, &mut raw).unwrap();
+            let field = super::PreparedText::new(text);
+            assert_eq!(matcher.indices_prepared(&field, &mut prepared), Some(score));
+            assert_eq!(raw, prepared);
+            let sum: u32 = ["strasse", "cafe", "mod"]
+                .map(|term| Matcher::fuzzy(term).indices(text, &mut raw).unwrap())
+                .iter()
+                .sum();
+            assert_eq!(score, sum + bonus, "{text}");
         }
     }
 
