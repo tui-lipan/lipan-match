@@ -1,7 +1,9 @@
-//! Try one edit in a contiguous span only after ordinary subsequence search
-//! failed. A missing query letter is already a subsequence of the field.
+//! One edit in a contiguous span. A missing query letter is already a
+//! subsequence of the field.
 
-use crate::fuzzy::Unit;
+use std::ops::Range;
+
+use crate::fuzzy::{MAX_PATH_LEN, Unit};
 
 pub(super) const LENGTHS: std::ops::RangeInclusive<usize> = 4..=64;
 
@@ -19,19 +21,10 @@ pub(super) fn find<T: Unit>(
     let equals = |a: &[T], b: &[T]| a.iter().zip(b).all(|(&x, &y)| x.folded(ignore_case) == y);
     for start in 0..=hay.len().checked_sub(len - 1)? {
         let field = &hay[start..];
-        let mismatch = field
-            .iter()
-            .zip(needle)
-            .take(len - 1)
-            .take_while(|&(&x, &y)| x.folded(ignore_case) == y)
-            .count();
+        let mismatch = first_mismatch(field, needle, ignore_case);
         let replacement =
             field.len() >= len && equals(&field[mismatch + 1..], &needle[mismatch + 1..]);
-        let swap = field.len() >= len
-            && mismatch + 1 < len
-            && field[mismatch].folded(ignore_case) == needle[mismatch + 1]
-            && field[mismatch + 1].folded(ignore_case) == needle[mismatch]
-            && equals(&field[mismatch + 2..], &needle[mismatch + 2..]);
+
         let (start, width) = if replacement
             && field[mismatch].into().is_whitespace()
             && (mismatch == 0 || mismatch + 1 == len)
@@ -39,7 +32,7 @@ pub(super) fn find<T: Unit>(
             // Dropping an extra query letter at a word edge is just as
             // accurate as substituting the space and keeps it unhighlighted.
             (start + usize::from(mismatch == 0), len - 1)
-        } else if replacement || swap {
+        } else if replacement || is_swap(field, needle, mismatch, ignore_case) {
             (start, len)
         } else if equals(&field[mismatch..], &needle[mismatch + 1..]) {
             // The query has an extra letter.
@@ -48,15 +41,69 @@ pub(super) fn find<T: Unit>(
             continue;
         };
         hits.extend(u32::try_from(start).ok()?..u32::try_from(start + width).ok()?);
-        // Even a contiguous-run bonus must leave these below a sparse hit.
         return Some(4 * len as u32);
+    }
+    None
+}
+
+fn first_mismatch<T: Unit>(field: &[T], needle: &[T], ignore_case: bool) -> usize {
+    field
+        .iter()
+        .zip(needle)
+        .take(needle.len() - 1)
+        .take_while(|&(&x, &y)| x.folded(ignore_case) == y)
+        .count()
+}
+
+fn is_swap<T: Unit>(field: &[T], needle: &[T], i: usize, ignore_case: bool) -> bool {
+    field.len() >= needle.len()
+        && i + 1 < needle.len()
+        && field[i].folded(ignore_case) == needle[i + 1]
+        && field[i + 1].folded(ignore_case) == needle[i]
+        && field[i + 2..]
+            .iter()
+            .zip(&needle[i + 2..])
+            .all(|(&x, &y)| x.folded(ignore_case) == y)
+}
+
+// Only revisit matching fields. A parent directory may have supplied a
+// scattered subsequence or an earlier edit before the filename was seen.
+pub(super) fn swapped_name<T: Unit>(
+    hay: &[T],
+    needle: &[T],
+    ignore_case: bool,
+    score: u32,
+) -> Option<(u32, Range<u32>)> {
+    // Stay below a literal run (30 per character). Prefer a full filename
+    // to its stem, with or without the leading dot of a hidden file.
+    let len = needle.len() as u32;
+    let full = 29 * len;
+    if score >= full || hay.len() > MAX_PATH_LEN {
+        return None;
+    }
+    let base = T::basename(hay);
+    for start in [base, base + 1] {
+        let end = start + needle.len();
+        let name = hay.get(start..end)?;
+        if start != base && hay[base].into() != '.' {
+            break;
+        }
+        let better = match hay.get(end) {
+            None => full,
+            Some(&c) if c.into() == '.' => 28 * len,
+            _ => continue,
+        };
+        let mismatch = first_mismatch(name, needle, ignore_case);
+        if better > score && is_swap(name, needle, mismatch, ignore_case) {
+            return Some((better, u32::try_from(start).ok()?..u32::try_from(end).ok()?));
+        }
     }
     None
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{CaseMatching, MatchMode, Matcher, Normalization};
+    use crate::{CaseMatching, MatchMode, Matcher, Normalization, SearchIndex};
 
     fn fuzzy(query: &str) -> Matcher {
         Matcher::new(
@@ -83,6 +130,74 @@ mod tests {
     }
 
     #[test]
+    fn transposed_filenames_rank_between_literal_and_scattered_matches() {
+        for (query, scattered, corrected, literal, span) in [
+            (
+                "serach.rs",
+                "crates/searcher/examples/search-stdin.rs",
+                "crates/core/search.rs",
+                "src/serach.rs",
+                12..21,
+            ),
+            (
+                "gitingore",
+                "giti/n/gore",
+                ".gitignore",
+                "src/.gitingore",
+                1..10,
+            ),
+            ("cafte", "c_a_f_t_e", r"猫\Cafét.rs", "src/cafte.rs", 2..7),
+        ] {
+            let mut index = SearchIndex::new([scattered, corrected, literal]);
+            let rows = index.search(fuzzy(query).typo_tolerance(true));
+            assert_eq!(
+                rows.iter().map(|m| m.index).collect::<Vec<_>>(),
+                [2, 1, 0],
+                "{query}"
+            );
+
+            let mut hits = vec![];
+            let mut matcher = fuzzy(query).typo_tolerance(true);
+            assert_eq!(matcher.indices(corrected, &mut hits), Some(rows[1].score));
+            assert_eq!(hits, span.collect::<Vec<_>>());
+            assert!(fuzzy(query).indices(corrected, &mut hits).is_none());
+        }
+    }
+
+    #[test]
+    fn a_transposed_name_can_beat_an_earlier_match_in_the_same_path() {
+        let mut matcher = fuzzy("serach.rs").typo_tolerance(true);
+        let mut hits = vec![];
+        let score = matcher.indices("search.rs", &mut hits).unwrap();
+        // One parent supplies a scattered subsequence, the other a substitution.
+        for path in ["searcher/search.rs", "xerach.rs/search.rs"] {
+            assert_eq!(matcher.indices(path, &mut hits), Some(score));
+            let base = (path.len() - "search.rs".len()) as u32;
+            assert_eq!(hits, (base..base + 9).collect::<Vec<_>>());
+        }
+        let literal = matcher.indices("serach.rs/search.rs", &mut hits).unwrap();
+        assert!(literal > score);
+        assert_eq!(hits, (0..9).collect::<Vec<_>>());
+
+        let mut multi = fuzzy("src serach.rs").typo_tolerance(true);
+        assert!(multi.indices("src/searcher/search.rs", &mut hits).is_some());
+        assert_eq!(hits, (0..3).chain(13..22).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn swaps_inside_longer_names_or_directories_keep_the_fallback_score() {
+        let mut matcher = fuzzy("serach").typo_tolerance(true);
+        let mut score = |text: &str| matcher.indices(text, &mut vec![]).unwrap();
+        let scattered = score("s_e_r_a_c_h");
+        let prefix = "x".repeat(super::MAX_PATH_LEN - "/search.rs".len());
+        assert!(score(&format!("{prefix}/search.rs")) > scattered);
+        assert!(score(&format!("x{prefix}/search.rs")) < scattered);
+        for path in ["src/research.rs", "src/searcher.rs", "search.rs/mod"] {
+            assert!(score(path) < scattered, "{path}");
+        }
+    }
+
+    #[test]
     fn extra_letters_at_word_edges_do_not_highlight_adjacent_spaces() {
         let mut hits = vec![];
         for query in ["xsearch", "searchx"] {
@@ -95,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_matches_win_including_a_missing_query_letter() {
+    fn subsequences_beat_substitutions_and_allow_a_missing_letter() {
         let mut hits = vec![];
         let mut matcher = fuzzy("srch").typo_tolerance(true);
         let normal = matcher.indices("such search", &mut hits).unwrap();

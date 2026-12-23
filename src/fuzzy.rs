@@ -1,6 +1,9 @@
 //! Linear subsequence matching with no per-candidate score matrix. Work on
 //! borrowed bytes for ASCII, and on already folded characters for Unicode.
 
+// Keep path-aware ranking bounded even on long log lines and documents.
+pub(super) const MAX_PATH_LEN: usize = 1024;
+
 pub(super) trait Unit: Copy + Eq + Into<char> {
     fn basename(hay: &[Self]) -> usize {
         hay.iter()
@@ -212,10 +215,8 @@ pub(super) fn scan_prepared<T: Unit>(
     let (&first, rest) = needle.split_first()?;
     let slack = hay.len().checked_sub(needle.len())?;
     let (start, mut end) = first_span(hay, first, rest, slack, ignore_case)?;
-    // Bound the extra work of path-aware ranking. Large log lines and
-    // documents get ordinary word scoring without scanning for slashes.
     let basename = |from: usize| {
-        if hay.len() > 1024 {
+        if hay.len() > MAX_PATH_LEN {
             0
         } else {
             basename.unwrap_or_else(|| from + T::basename(&hay[from..]))

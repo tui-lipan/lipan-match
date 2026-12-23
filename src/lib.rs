@@ -200,17 +200,22 @@ impl Term {
     ) -> Option<u32> {
         let start = match self.kind {
             Kind::Fuzzy => {
-                if let Some(score) =
+                let base = hits.len();
+                let ordinary =
                     fuzzy::scan_prepared(hay, needle, self.ignore_case, Some(hits), None, initials)
-                        .map(|pair| pair.0)
-                {
-                    return Some(score);
+                        .map(|pair| pair.0);
+                if !self.typo {
+                    return ordinary;
                 }
-                return if self.typo {
-                    typo::find(hay, needle, self.ignore_case, hits)
-                } else {
-                    None
-                };
+                let score = ordinary.or_else(|| typo::find(hay, needle, self.ignore_case, hits))?;
+                if let Some((better, span)) =
+                    typo::swapped_name(hay, needle, self.ignore_case, score)
+                {
+                    hits.truncate(base);
+                    hits.extend(span);
+                    return Some(better);
+                }
+                return Some(score);
             }
             Kind::Substring => fuzzy::substring(hay, needle, self.ignore_case)?,
             kind => {
@@ -296,10 +301,11 @@ impl Matcher {
 
     /// Allow a single typo in positive fuzzy terms of 4–64 folded characters.
     ///
-    /// Off by default. Ordinary subsequences always win, including when a
-    /// letter was omitted. Otherwise a contiguous span can match after a
-    /// substitution, an adjacent transposition or removing one extra query
-    /// letter. Each space-separated term has its own one-edit budget.
+    /// Off by default. A contiguous span can match after a substitution,
+    /// an adjacent transposition or removing one extra query letter.
+    /// A transposed filename or stem can outrank scattered matches but
+    /// always scores below a literal run. Each space-separated term has
+    /// its own one-edit budget.
     #[must_use]
     pub fn typo_tolerance(mut self, enabled: bool) -> Self {
         for term in &mut self.terms {

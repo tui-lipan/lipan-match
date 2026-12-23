@@ -127,7 +127,9 @@ assert_eq!(matches[0].index, 0);
 - **Typos.** Opt in with `Matcher::fuzzy("serach").typo_tolerance(true)`.
   Each positive fuzzy term of 4–64 folded characters may match a contiguous
   span with one substitution, adjacent swap or extra query character.
-  Ordinary subsequences already allow missing letters and score higher.
+  Ordinary subsequences already allow missing letters. A swap that corrects
+  a filename or stem (such as `serach` in `src/search.rs`) can outrank
+  scattered matches. Literal runs still score higher.
 
 ## Documentation
 
